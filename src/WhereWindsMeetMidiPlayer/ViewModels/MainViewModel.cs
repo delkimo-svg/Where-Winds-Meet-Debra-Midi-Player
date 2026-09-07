@@ -328,7 +328,23 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 : L.T(UiText.ChromeAutoPlayNextImmediate);
 
     public string SmartTransposeStateLabel =>
-        SmartTranspose ? L.T(UiText.ChromeOn) : L.T(UiText.ChromeOff);
+        !SmartTranspose
+            ? L.T(UiText.ChromeOff)
+            : _appliedAutoTranspose == 0
+                ? L.T(UiText.ChromeOn)
+                : $"{L.T(UiText.ChromeOn)} {_appliedAutoTranspose:+#;-#}";
+
+    /// <summary>Semitones Smart Transpose applied to the loaded song (0 when off or not needed).</summary>
+    private int _appliedAutoTranspose;
+
+    private void SetAppliedAutoTranspose(int semitones)
+    {
+        if (_appliedAutoTranspose == semitones)
+            return;
+
+        _appliedAutoTranspose = semitones;
+        OnPropertyChanged(nameof(SmartTransposeStateLabel));
+    }
 
     public string SelectedNoteMappingModeDescription =>
         SelectedNoteMappingMode?.Description ?? string.Empty;
@@ -3782,6 +3798,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     NowPlayingNotesDisplay = _nowPlayingNoteCount.ToString("N0");
                     song.NoteCount = ranged.Notes.Count;
                     song.OutOfRangeNoteCount = ranged.OutOfRangeNoteCount;
+                    SetAppliedAutoTranspose(prepared.AutoTransposeSemitones);
 
                     ResetPlaybackTempoForSong(parsed.BeatsPerMinute);
                     // LoadSchedule stops the engine, which resets its tempo multiplier —
@@ -3880,8 +3897,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var prepared = await PrepareSongOnBackgroundAsync(song).ConfigureAwait(false);
             var schedule = prepared.Schedule;
 
+            // Nothing survives the new settings: keep the arrangement that plays and say why.
             if (schedule.Count == 0)
+            {
+                await UiDispatcher.RunAsync(() => DebraDialogs.Warning(
+                    "No playable notes",
+                    "These settings leave nothing inside " +
+                    $"{NoteNames.FromMidiNumber(NoteNames.MinGameNote)}-" +
+                    $"{NoteNames.FromMidiNumber(NoteNames.MaxGameNote)}, " +
+                    "so the previous arrangement is still loaded." +
+                    "\n\n" +
+                    "Check the octave shift and the selected key layout."))
+                    .ConfigureAwait(true);
                 return;
+            }
 
             await UiDispatcher.RunAsync(() =>
             {
@@ -3895,6 +3924,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     NowPlayingNotesDisplay = _nowPlayingNoteCount.ToString("N0");
                     song.NoteCount = ranged.Notes.Count;
                     song.OutOfRangeNoteCount = ranged.OutOfRangeNoteCount;
+                    SetAppliedAutoTranspose(prepared.AutoTransposeSemitones);
                     TotalTimeText = TimeFormat.FromMilliseconds(parsed.DurationMs);
 
                     _playback.ReloadSchedule(schedule, parsed.DurationMs, positionMs, resumeState);
@@ -6169,6 +6199,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _settings.Settings.SmartTranspose = value;
         ScheduleSettingsSave();
         OnPropertyChanged(nameof(SmartTransposeStateLabel));
+        SchedulePlaybackTimingReload();
     }
 
     partial void OnStrictNoteRangeChanged(bool value)
@@ -6194,7 +6225,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (_nowPlaying is null)
                 return;
 
-            if (_playback.State is PlaybackState.Playing or PlaybackState.Paused)
+            // Also covers the double-click "prepared at 0:00" state, which is Stopped.
+            if (_songPreparedNotStarted || _playback.State is PlaybackState.Playing or PlaybackState.Paused)
                 await ReprepareCurrentSongScheduleAsync();
         });
     }

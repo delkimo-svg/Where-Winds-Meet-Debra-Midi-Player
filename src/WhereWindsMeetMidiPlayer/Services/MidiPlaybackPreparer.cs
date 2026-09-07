@@ -20,17 +20,28 @@ public sealed class MidiPlaybackPreparer
         var tracks = _midiParser.GetTracks(filePath);
         var notes = FilterTracks(parsed.Notes, request.TrackIndex, request.MutedTracks);
 
-        // FFXIV-only arrangement pass (WWM untouched): octave suffixes, chord alignment,
-        // then reduction — before transpose so detection scores only the notes actually played.
+        // Smart Transpose off is faithful mode: the file is played exactly as it was authored.
+        // Nothing is re-keyed, nothing is merged, no voice is dropped — the engine only spaces
+        // note-ons by the configured ms so the game can keep up.
+        var faithful = !request.SmartTranspose;
+
+        // FFXIV-only arrangement pass (WWM untouched): octave suffixes, chord alignment, then
+        // reduction — before transpose so detection scores only the notes actually played.
+        // Alignment and the two reductions are lossy, so faithful mode skips them; the track
+        // octave suffix is the author's own instruction, so it is honored either way.
         if (GameProfiles.Current.Monophonic)
         {
             if (request.FfxivTrackOctaveSuffix)
                 FfxivArrangeService.ApplyTrackOctaveSuffixes(notes, tracks);
-            notes = FfxivArrangeService.AlignNearSimultaneous(notes, request.FfxivChordAlignWindowMs);
-            if (request.FfxivChordReduction)
-                notes = FfxivArrangeService.ReduceChords(notes);
-            if (request.FfxivAdaptiveVoicing)
-                notes = FfxivArrangeService.LimitChordVoicesBySpacing(notes, rollSpacingMs: 30, breatherMs: 60);
+
+            if (!faithful)
+            {
+                notes = FfxivArrangeService.AlignNearSimultaneous(notes, request.FfxivChordAlignWindowMs);
+                if (request.FfxivChordReduction)
+                    notes = FfxivArrangeService.ReduceChords(notes);
+                if (request.FfxivAdaptiveVoicing)
+                    notes = FfxivArrangeService.LimitChordVoicesBySpacing(notes, rollSpacingMs: 38, breatherMs: 60);
+            }
         }
 
         var autoTranspose = request.SmartTranspose
@@ -49,6 +60,8 @@ public sealed class MidiPlaybackPreparer
         if (request.PhraseFold || request.MappingMode == NoteMappingMode.PhraseFold)
             transposed = PhraseFoldService.Apply(transposed);
 
+        // Always fold, even in faithful mode: a note the instrument cannot reach is brought back
+        // by whole octaves rather than dropped, so nothing ever silently vanishes from the song.
         var ranged = _noteRange.ApplyRange(
             transposed,
             smartTranspose: true,
@@ -74,6 +87,7 @@ public sealed class MidiPlaybackPreparer
             Ranged = ranged,
             Schedule = schedule,
             AppliedTransposeSemitones = totalTranspose,
+            AutoTransposeSemitones = autoTranspose,
             Tracks = tracks
         };
     }
@@ -173,5 +187,7 @@ public sealed class MidiPrepareResult
     public NoteRangeResult Ranged { get; init; } = new();
     public List<ScheduledNote> Schedule { get; init; } = [];
     public int AppliedTransposeSemitones { get; init; }
+    /// <summary>The Smart Transpose part alone (0 when the toggle is off), for the chrome readout.</summary>
+    public int AutoTransposeSemitones { get; init; }
     public IReadOnlyList<MidiTrackInfo> Tracks { get; init; } = [];
 }

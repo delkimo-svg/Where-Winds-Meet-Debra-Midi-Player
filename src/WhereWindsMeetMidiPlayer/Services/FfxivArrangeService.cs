@@ -79,7 +79,7 @@ public static class FfxivArrangeService
     }
 
     /// <summary>
-    /// Adaptive chord voicing for fast passages: a chord's 30 ms pre-roll must fit in the gap
+    /// Adaptive chord voicing for fast passages: a chord's per-voice pre-roll must fit in the gap
     /// since the previous onset while leaving the game a breather. When it doesn't, the chord
     /// sheds voices — middle first, then bass; the melody top note always stays on the beat.
     /// Songs with roomy spacing are untouched (allowed voices ≥ actual voices everywhere).
@@ -119,10 +119,13 @@ public static class FfxivArrangeService
     }
 
     /// <summary>
-    /// Outer-voices chord reduction: 1–2 notes kept as-is; 3–4 notes keep only the lowest
-    /// and highest; 5+ keep lowest, highest, and the strongest middle voice (velocity,
-    /// tie-broken by closeness to the chord's pitch center). Run after alignment so chords
-    /// group on exact onsets, and before transpose so detection scores only played notes.
+    /// Outer-voices chord reduction, sized by how thick the chord is: 2 notes pass as-is,
+    /// 3 notes drop to the outer pair, 4 notes keep three, 5 or more keep four. The outer
+    /// voices are always kept; the inner slots go to the strongest middle voices (velocity,
+    /// tie-broken by closeness to the chord's pitch center). The engine rolls whatever
+    /// survives into a low-to-high cascade landing the melody on the beat. Run after
+    /// alignment so chords group on exact onsets, and before transpose so detection
+    /// scores only played notes.
     /// </summary>
     public static List<NormalizedNote> ReduceChords(List<NormalizedNote> notes)
     {
@@ -137,7 +140,15 @@ public static class FfxivArrangeService
                 .OrderBy(n => n.NoteNumber)
                 .ToList();
 
-            if (voices.Count <= 2)
+            var keep = voices.Count switch
+            {
+                <= 2 => voices.Count,
+                3 => 2,
+                4 => 3,
+                _ => 4
+            };
+
+            if (keep >= voices.Count)
             {
                 result.AddRange(voices);
                 continue;
@@ -146,15 +157,16 @@ public static class FfxivArrangeService
             var lowest = voices[0];
             var highest = voices[^1];
             result.Add(lowest);
-            if (voices.Count >= 5)
+
+            if (keep > 2)
             {
                 var center = lowest.NoteNumber + highest.NoteNumber;
-                var middle = voices
+                result.AddRange(voices
                     .Skip(1).Take(voices.Count - 2)
                     .OrderByDescending(n => n.Velocity)
                     .ThenBy(n => Math.Abs(2 * n.NoteNumber - center))
-                    .First();
-                result.Add(middle);
+                    .Take(keep - 2)
+                    .OrderBy(n => n.NoteNumber));
             }
 
             result.Add(highest);

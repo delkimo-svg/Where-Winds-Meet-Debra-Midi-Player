@@ -55,6 +55,9 @@ public sealed class PlaybackEngine : IDisposable
     // every key-up precedes the next key-down by 25 ms (60 ms after notes ≥ 100 ms),
     // and holds stay under the game's 4 s auto-release.
     private const int MonophonicChordSpacingMs = 30;
+    // Chord-roll floor only (the global note-on floor stays at MonophonicChordSpacingMs):
+    // a touch wider than the minimum so rolled chords read as a strum, not a stutter.
+    private const int MonophonicChordRollSpacingMs = 38;
     private const int MonophonicChordTapMs = 25;
     private const int MonophonicShortGapMs = 25;
     private const int MonophonicLongGapMs = 60;
@@ -913,8 +916,8 @@ public sealed class PlaybackEngine : IDisposable
                 // BMP/LightAmp chord roll: low→high pre-roll, last (melody) note lands on the beat.
                 // Humanized strum: the roll starts unhurried and tightens toward the beat (the
                 // interval next to the melody note stays at base spacing, earlier ones widen up
-                // to +35%). Deterministic, and never below base spacing — keyboard-safe.
-                var spacing = Math.Max(chordRollDelayMs, MonophonicChordSpacingMs);
+                // to +45%). Deterministic, and never below base spacing — keyboard-safe.
+                var spacing = Math.Max(chordRollDelayMs, MonophonicChordRollSpacingMs);
                 long offset = 0;
                 for (var i = members.Count - 1; i >= 0; i--)
                 {
@@ -928,7 +931,7 @@ public sealed class PlaybackEngine : IDisposable
 
                     var stepsFromBeat = members.Count - 1 - i;
                     var stretch = members.Count > 2
-                        ? 1.0 + 0.35 * stepsFromBeat / (members.Count - 2)
+                        ? 1.0 + 0.45 * stepsFromBeat / (members.Count - 2)
                         : 1.0;
                     offset += (long)Math.Round(spacing * stretch);
                 }
