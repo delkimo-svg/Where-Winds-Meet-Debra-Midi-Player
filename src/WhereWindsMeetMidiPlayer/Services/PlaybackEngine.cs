@@ -54,10 +54,12 @@ public sealed class PlaybackEngine : IDisposable
     // chords become a 30 ms-spaced low→high roll of 25 ms taps (last note on the beat),
     // every key-up precedes the next key-down by 25 ms (60 ms after notes ≥ 100 ms),
     // and holds stay under the game's 4 s auto-release.
-    private const int MonophonicChordSpacingMs = 30;
+    public const int MonophonicChordSpacingMs = 30;
     // Chord-roll floor only (the global note-on floor stays at MonophonicChordSpacingMs):
     // a touch wider than the minimum so rolled chords read as a strum, not a stutter.
-    private const int MonophonicChordRollSpacingMs = 38;
+    public const int MonophonicChordRollSpacingMs = 38;
+    // Breathing room the game gets between the end of one chord and the start of the next roll.
+    public const int MonophonicRollBreatherMs = 30;
     private const int MonophonicChordTapMs = 25;
     private const int MonophonicShortGapMs = 25;
     private const int MonophonicLongGapMs = 60;
@@ -846,6 +848,22 @@ public sealed class PlaybackEngine : IDisposable
 
 
 
+    /// <summary>Humanized strum shape: the roll starts unhurried and tightens toward the beat.</summary>
+    private static double RollStretch(int voices, int stepsFromBeat) =>
+        voices > 2 ? 1.0 + 0.45 * stepsFromBeat / (voices - 2) : 1.0;
+
+    /// <summary>
+    /// How far before the beat a rolled chord has to start. The melody note lands on the beat,
+    /// so this is the room the roll eats backwards into the gap since the previous onset.
+    /// </summary>
+    public static long MonophonicRollCostMs(int voices, int spacingMs)
+    {
+        long cost = 0;
+        for (var steps = 0; steps <= voices - 2; steps++)
+            cost += (long)Math.Round(spacingMs * RollStretch(voices, steps));
+        return cost;
+    }
+
     public static List<ScheduledNote> BuildSchedule(
 
         IReadOnlyList<NormalizedNote> notes,
@@ -873,6 +891,8 @@ public sealed class PlaybackEngine : IDisposable
 
 
         var schedule = new List<ScheduledNote>();
+
+        long previousOnsetMs = long.MinValue;
 
         foreach (var chord in grouped)
 
@@ -917,7 +937,14 @@ public sealed class PlaybackEngine : IDisposable
                 // Humanized strum: the roll starts unhurried and tightens toward the beat (the
                 // interval next to the melody note stays at base spacing, earlier ones widen up
                 // to +45%). Deterministic, and never below base spacing — keyboard-safe.
+                // Prefer the wide strum; when the gap since the previous onset cannot hold it,
+                // tighten to the floor rather than push the whole chord late.
                 var spacing = Math.Max(chordRollDelayMs, MonophonicChordRollSpacingMs);
+                if (previousOnsetMs != long.MinValue
+                    && MonophonicRollCostMs(members.Count, spacing)
+                        > chord.Key - previousOnsetMs - MonophonicRollBreatherMs)
+                    spacing = Math.Max(chordRollDelayMs, MonophonicChordSpacingMs);
+
                 long offset = 0;
                 for (var i = members.Count - 1; i >= 0; i--)
                 {
@@ -930,9 +957,7 @@ public sealed class PlaybackEngine : IDisposable
                     }
 
                     var stepsFromBeat = members.Count - 1 - i;
-                    var stretch = members.Count > 2
-                        ? 1.0 + 0.45 * stepsFromBeat / (members.Count - 2)
-                        : 1.0;
+                    var stretch = RollStretch(members.Count, stepsFromBeat);
                     offset += (long)Math.Round(spacing * stretch);
                 }
             }
@@ -943,6 +968,8 @@ public sealed class PlaybackEngine : IDisposable
             }
 
             schedule.AddRange(members);
+
+            previousOnsetMs = chord.Key;
 
         }
 

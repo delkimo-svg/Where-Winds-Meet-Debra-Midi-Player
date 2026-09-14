@@ -3878,8 +3878,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 FfxivChordAlignWindowMs = Math.Clamp(_settings.Settings.FfxivChordAlignWindowMs, 0, 200),
                 FfxivChordReduction = _settings.Settings.FfxivChordReduction,
                 FfxivTrackOctaveSuffix = _settings.Settings.FfxivTrackOctaveSuffix,
-                FfxivMinNoteSpacingMs = Math.Clamp(_settings.Settings.FfxivMinNoteSpacingMs, 0, 200),
-                FfxivAdaptiveVoicing = _settings.Settings.FfxivAdaptiveVoicing
+                FfxivMinNoteSpacingMs = Math.Clamp(_settings.Settings.FfxivMinNoteSpacingMs, 0, 200)
             },
             _keyMapping));
 

@@ -66,6 +66,7 @@ public static class FfxivArrangeService
             {
                 clusterMaxEnd = Math.Max(clusterMaxEnd, note.StartMs + note.DurationMs);
                 note.DurationMs += note.StartMs - anchorStart;
+                note.PreAlignStartMs = note.StartMs;
                 note.StartMs = anchorStart;
             }
             else
@@ -78,77 +79,72 @@ public static class FfxivArrangeService
         return sorted;
     }
 
+    /// <summary>Voices a stacked chord may keep. Four struck together muddies the instrument.</summary>
+    private const int StackedChordVoiceCap = 3;
+
+    /// <summary>Authored onset spread that marks a rolled figure rather than a struck chord.</summary>
+    private const int RolledFigureSpreadMs = 25;
+
+    /// <summary>Silence after a chord that lets it ring in full - a phrase ending or a finale.</summary>
+    private const int FinaleGapMs = 600;
+
+    /// <summary>Voices a chord keeps when even the tightest roll will not fit the gap.</summary>
+    private const int CrowdedChordVoiceFloor = 2;
+
     /// <summary>
-    /// Adaptive chord voicing for fast passages: a chord's per-voice pre-roll must fit in the gap
-    /// since the previous onset while leaving the game a breather. When it doesn't, the chord
-    /// sheds voices — middle first, then bass; the melody top note always stays on the beat.
-    /// Songs with roomy spacing are untouched (allowed voices ≥ actual voices everywhere).
+    /// Keeps the melody breathing without flattening the writing. Up to three voices are always
+    /// played - that is the impact chord. Beyond that the group is only thinned when it is a
+    /// genuine stack: an arpeggio the author wrote (alignment pulled its onsets together, so the
+    /// voices did not really start at once) and a chord left ringing into silence both keep every
+    /// voice. A real stack is cut to its outer voices plus the strongest inner one. Run after
+    /// alignment so chords group on exact onsets, and before transpose so detection scores only
+    /// played notes.
+    /// <para>
+    /// Fast passages get one extra cut: a roll is a pre-roll, so it eats backwards into the gap
+    /// since the previous onset. When even <paramref name="tightRollSpacingMs"/> cannot fit three
+    /// voices in that gap, the chord drops to its outer pair instead of arriving late. Rolled
+    /// figures and finales are exempt from this too.
+    /// </para>
     /// </summary>
-    public static List<NormalizedNote> LimitChordVoicesBySpacing(
-        List<NormalizedNote> notes, int rollSpacingMs, int breatherMs)
+    public static List<NormalizedNote> ReduceChords(List<NormalizedNote> notes, int tightRollSpacingMs)
     {
         var result = new List<NormalizedNote>(notes.Count);
         result.AddRange(notes.Where(n => n.Skipped));
 
-        var prevStart = long.MinValue;
-        foreach (var group in notes.Where(n => !n.Skipped).GroupBy(n => n.StartMs).OrderBy(g => g.Key))
+        var chords = notes
+            .Where(n => !n.Skipped)
+            .GroupBy(n => n.StartMs)
+            .OrderBy(g => g.Key)
+            .ToList();
+
+        for (var i = 0; i < chords.Count; i++)
         {
-            var voices = group.OrderBy(n => n.NoteNumber).ToList();
-            var allowed = prevStart == long.MinValue
-                ? voices.Count
-                : (int)Math.Max(1, 1 + (group.Key - prevStart - breatherMs) / rollSpacingMs);
-
-            if (allowed >= voices.Count)
-            {
-                result.AddRange(voices);
-            }
-            else if (allowed >= 2)
-            {
-                result.Add(voices[0]);
-                result.Add(voices[^1]);
-            }
-            else
-            {
-                result.Add(voices[^1]);
-            }
-
-            prevStart = group.Key;
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Outer-voices chord reduction, sized by how thick the chord is: 2 notes pass as-is,
-    /// 3 notes drop to the outer pair, 4 notes keep three, 5 or more keep four. The outer
-    /// voices are always kept; the inner slots go to the strongest middle voices (velocity,
-    /// tie-broken by closeness to the chord's pitch center). The engine rolls whatever
-    /// survives into a low-to-high cascade landing the melody on the beat. Run after
-    /// alignment so chords group on exact onsets, and before transpose so detection
-    /// scores only played notes.
-    /// </summary>
-    public static List<NormalizedNote> ReduceChords(List<NormalizedNote> notes)
-    {
-        var result = new List<NormalizedNote>(notes.Count);
-        result.AddRange(notes.Where(n => n.Skipped));
-
-        foreach (var chord in notes.Where(n => !n.Skipped).GroupBy(n => n.StartMs).OrderBy(g => g.Key))
-        {
-            var voices = chord
+            var onset = chords[i].Key;
+            var voices = chords[i]
                 .GroupBy(n => n.NoteNumber)
                 .Select(g => g.OrderByDescending(n => n.Velocity).First())
                 .OrderBy(n => n.NoteNumber)
                 .ToList();
 
-            var keep = voices.Count switch
-            {
-                <= 2 => voices.Count,
-                3 => 2,
-                4 => 3,
-                _ => 4
-            };
+            var spread = voices.Max(n => n.PreAlignStartMs > 0 ? n.PreAlignStartMs - onset : 0);
+            var gapToNext = i + 1 < chords.Count ? chords[i + 1].Key - onset : long.MaxValue;
 
-            if (keep >= voices.Count)
+            if (spread >= RolledFigureSpreadMs || gapToNext >= FinaleGapMs)
+            {
+                result.AddRange(voices);
+                continue;
+            }
+
+            var cap = StackedChordVoiceCap;
+            if (i > 0)
+            {
+                var room = onset - chords[i - 1].Key - PlaybackEngine.MonophonicRollBreatherMs;
+                while (cap > CrowdedChordVoiceFloor
+                    && PlaybackEngine.MonophonicRollCostMs(cap, tightRollSpacingMs) > room)
+                    cap--;
+            }
+
+            if (voices.Count <= cap)
             {
                 result.AddRange(voices);
                 continue;
@@ -156,19 +152,15 @@ public static class FfxivArrangeService
 
             var lowest = voices[0];
             var highest = voices[^1];
+            var center = lowest.NoteNumber + highest.NoteNumber;
+
             result.Add(lowest);
-
-            if (keep > 2)
-            {
-                var center = lowest.NoteNumber + highest.NoteNumber;
-                result.AddRange(voices
-                    .Skip(1).Take(voices.Count - 2)
-                    .OrderByDescending(n => n.Velocity)
-                    .ThenBy(n => Math.Abs(2 * n.NoteNumber - center))
-                    .Take(keep - 2)
-                    .OrderBy(n => n.NoteNumber));
-            }
-
+            result.AddRange(voices
+                .Skip(1).Take(voices.Count - 2)
+                .OrderByDescending(n => n.Velocity)
+                .ThenBy(n => Math.Abs(2 * n.NoteNumber - center))
+                .Take(cap - 2)
+                .OrderBy(n => n.NoteNumber));
             result.Add(highest);
         }
 

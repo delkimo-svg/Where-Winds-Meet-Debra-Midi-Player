@@ -20,28 +20,24 @@ public sealed class MidiPlaybackPreparer
         var tracks = _midiParser.GetTracks(filePath);
         var notes = FilterTracks(parsed.Notes, request.TrackIndex, request.MutedTracks);
 
-        // Smart Transpose off is faithful mode: the file is played exactly as it was authored.
-        // Nothing is re-keyed, nothing is merged, no voice is dropped — the engine only spaces
-        // note-ons by the configured ms so the game can keep up.
-        var faithful = !request.SmartTranspose;
-
-        // FFXIV-only arrangement pass (WWM untouched): octave suffixes, chord alignment, then
-        // reduction — before transpose so detection scores only the notes actually played.
-        // Alignment and the two reductions are lossy, so faithful mode skips them; the track
-        // octave suffix is the author's own instruction, so it is honored either way.
+        // FFXIV-only pass (WWM untouched), all of it before transpose so detection scores only
+        // the notes actually played. The track octave suffix is the author's own instruction.
+        // Onset alignment is not lossy and is what lets the engine roll a chord low-to-high with
+        // the melody on the beat: without it the monophonic shaper just pushes each note-on to
+        // +30 ms in raw file order, which smears the melody. Chord thinning does drop voices,
+        // so it stays off unless the player asks for it.
         if (GameProfiles.Current.Monophonic)
         {
             if (request.FfxivTrackOctaveSuffix)
                 FfxivArrangeService.ApplyTrackOctaveSuffixes(notes, tracks);
 
-            if (!faithful)
-            {
-                notes = FfxivArrangeService.AlignNearSimultaneous(notes, request.FfxivChordAlignWindowMs);
-                if (request.FfxivChordReduction)
-                    notes = FfxivArrangeService.ReduceChords(notes);
-                if (request.FfxivAdaptiveVoicing)
-                    notes = FfxivArrangeService.LimitChordVoicesBySpacing(notes, rollSpacingMs: 38, breatherMs: 60);
-            }
+            notes = FfxivArrangeService.AlignNearSimultaneous(notes, request.FfxivChordAlignWindowMs);
+
+            if (request.FfxivChordReduction)
+                notes = FfxivArrangeService.ReduceChords(
+                    notes,
+                    tightRollSpacingMs: Math.Max(
+                        request.ChordRollDelayMs, PlaybackEngine.MonophonicChordSpacingMs));
         }
 
         var autoTranspose = request.SmartTranspose
@@ -171,14 +167,12 @@ public sealed class MidiPrepareRequest
     public int NoteDelayMs { get; init; }
     /// <summary>FFXIV: merge window (ms) for near-simultaneous chord notes. 0 = off.</summary>
     public int FfxivChordAlignWindowMs { get; init; } = 60;
-    /// <summary>FFXIV: outer-voices chord reduction (3–4 → 2 notes, 5+ → 3 notes).</summary>
+    /// <summary>FFXIV: cap stacked chords at three voices (authored rolls and finales exempt).</summary>
     public bool FfxivChordReduction { get; init; } = true;
     /// <summary>FFXIV: honor "Track+1"/"Track-2" octave suffixes in track names.</summary>
     public bool FfxivTrackOctaveSuffix { get; init; } = true;
     /// <summary>FFXIV: minimum ms between consecutive note-ons (30 = musical floor, ~125 = midi2ffxiv-safe).</summary>
     public int FfxivMinNoteSpacingMs { get; init; } = 30;
-    /// <summary>FFXIV: shed chord voices in fast passages so pre-rolls never exceed the game's input rate.</summary>
-    public bool FfxivAdaptiveVoicing { get; init; } = true;
 }
 
 public sealed class MidiPrepareResult

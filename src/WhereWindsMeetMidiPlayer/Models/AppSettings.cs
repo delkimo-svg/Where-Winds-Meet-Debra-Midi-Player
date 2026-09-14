@@ -10,14 +10,12 @@ public sealed class AppSettings
     public int FfxivKeyMapVersion { get; set; }
     /// <summary>FFXIV: window (ms) merging near-simultaneous chord notes onto one onset. 0 = off.</summary>
     public int FfxivChordAlignWindowMs { get; set; } = 60;
-    /// <summary>FFXIV: outer-voices chord reduction (3–4 notes → 2, 5+ → 3).</summary>
+    /// <summary>FFXIV: cap stacked chords at three voices (authored rolls and finales exempt).</summary>
     public bool FfxivChordReduction { get; set; } = true;
     /// <summary>FFXIV: honor BMP-style "Track+1"/"Track-2" octave suffixes in track names.</summary>
     public bool FfxivTrackOctaveSuffix { get; set; } = true;
     /// <summary>FFXIV: minimum ms between consecutive note-ons (30 = musical floor, ~125 = midi2ffxiv-safe).</summary>
     public int FfxivMinNoteSpacingMs { get; set; } = 30;
-    /// <summary>FFXIV: shed chord voices in fast passages (melody always kept) to respect the game's input rate.</summary>
-    public bool FfxivAdaptiveVoicing { get; set; } = true;
     /// <summary>FFXIV Chat panel below the player is expanded.</summary>
     public bool FfxivChatPanelExpanded { get; set; }
     /// <summary>FFXIV Chat: channel code for the free-text box (Hypnotoad wire value, default Say).</summary>
