@@ -27,3 +27,28 @@ A new foundation: Debra now updates itself, supports a third game, and no longer
 
 - **Octave down / up hotkeys** (F7 / F8 by default, rebindable in Settings).
 - **Live shuffle**: every "next" is a fresh draw, a song cannot come back before 15 others have played, and "previous" walks back through what you actually heard.
+
+- **First note fixed**: the very first note or chord of a song (or of a resume point) is no longer skipped.
+- Changing octave or settings while a song plays no longer jumps back and replays notes.
+- Octave shifts and muted tracks set before pressing Play are now applied when the song starts.
+- Steadier note timing when Debra sits behind the game window on Windows 11.
+
+## 🎻 Final Fantasy XIV instruments
+
+- The tagged instrument now opens by itself even when another instrument is already open in the game.
+- Guitar tags such as `Guitar:Clean` pick the right electric guitar; Guqin, Guzheng, Erhu and Xiao tags are recognized.
+- The picker always shows **Auto — instrument** for the automatic choice, so a manual pick is easy to tell apart.
+
+## 🧹 Fixes
+
+- **Next** and auto-play stay in the list of the song that is playing, even while you browse another tab, search or sort.
+- F7 / F8 reach the game when no song is loaded.
+- Settings, playlists and history can no longer be damaged by a crash during a save.
+- A damaged keymap file no longer prevents Debra from starting.
+- A new unnamed playlist no longer replaces an existing "New playlist".
+- Short lists shuffle in a different order each pass.
+
+## 📁 A folder instead of a single file
+
+- The download is now a regular folder: `DebraMidiPlayer.exe`, its DLLs and `Assets`. Keep them together.
+- Updates only replace the files that changed.
