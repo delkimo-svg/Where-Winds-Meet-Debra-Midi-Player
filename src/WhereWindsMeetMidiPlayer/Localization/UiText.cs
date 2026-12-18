@@ -45,6 +45,8 @@ public static class UiText
     public const string SettingsPlayback = "Settings_Playback";
     public const string SettingsLiveMidi = "Settings_LiveMidi";
     public const string SettingsLiveMidiHint = "Settings_LiveMidiHint";
+    public const string SettingsSpoofGameFocus = "Settings_SpoofGameFocus";
+    public const string SettingsSpoofGameFocusHint = "Settings_SpoofGameFocusHint";
     public const string SettingsLiveMidiDevice = "Settings_LiveMidiDevice";
     public const string SettingsLiveMidiRefresh = "Settings_LiveMidiRefresh";
     public const string SettingsLiveMidiNoDevices = "Settings_LiveMidiNoDevices";
@@ -151,6 +153,8 @@ public static class UiText
     public const string SettingsHotkeyStop = "Settings_HotkeyStop";
     public const string SettingsHotkeyPrevious = "Settings_HotkeyPrevious";
     public const string SettingsHotkeyNext = "Settings_HotkeyNext";
+    public const string SettingsHotkeyOctaveDown = "Settings_HotkeyOctaveDown";
+    public const string SettingsHotkeyOctaveUp = "Settings_HotkeyOctaveUp";
     public const string SettingsHotkeyReset = "Settings_HotkeyReset";
     public const string PreviousTooltip = "Previous_Tooltip";
     public const string NextTooltip = "Next_Tooltip";

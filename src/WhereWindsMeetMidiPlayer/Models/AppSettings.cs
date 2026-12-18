@@ -162,8 +162,20 @@ public sealed class AppSettings
     /// <summary>Win32 virtual-key code for next track (default F6).</summary>
     public int PlaybackHotkeyNext { get; set; } = PlaybackHotkeyDefaults.Next;
 
+    /// <summary>Win32 virtual-key code for octave down (default F7).</summary>
+    public int PlaybackHotkeyOctaveDown { get; set; } = PlaybackHotkeyDefaults.OctaveDown;
+
+    /// <summary>Win32 virtual-key code for octave up (default F8).</summary>
+    public int PlaybackHotkeyOctaveUp { get; set; } = PlaybackHotkeyDefaults.OctaveUp;
+
     /// <summary>Playback hotkeys work system-wide, even when neither the player nor the game is focused.</summary>
     public bool PlaybackHotkeysGlobal { get; set; }
+
+    /// <summary>
+    /// Experimental: for games that drop keys while in the background (NTE), keep telling the
+    /// game window it is active instead of forcing it to the front / pausing on focus loss.
+    /// </summary>
+    public bool SpoofGameFocus { get; set; }
 
     /// <summary>Last selected MIDI input device name for live keyboard mode.</summary>
     public string? LastMidiInputDeviceName { get; set; }

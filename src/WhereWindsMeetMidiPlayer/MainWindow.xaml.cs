@@ -303,7 +303,7 @@ public partial class MainWindow : Window
     private void Library_OnDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is ListBox { SelectedItem: Song song })
-            _ = Vm.PlaySongFromListAsync(song, ActivePlaybackList.Library, startPlayback: false);
+            _ = Vm.PlaySongFromListAsync(song, ActivePlaybackList.Library, startPlayback: Vm.DoubleClickStartsPlayback);
     }
 
     private void DisarmListDrag()
@@ -869,13 +869,13 @@ public partial class MainWindow : Window
     private void Catalogue_OnDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is ListBox { SelectedItem: CatalogueTrack track })
-            _ = Vm.PrepareCatalogueTrackAsync(track);
+            _ = Vm.OpenCatalogueTrackFromDoubleClickAsync(track);
     }
 
     private void Community_OnDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is ListBox { SelectedItem: CommunitySong song })
-            _ = Vm.PrepareCommunitySongAsync(song);
+            _ = Vm.OpenCommunitySongFromDoubleClickAsync(song);
     }
 
     private void CommunityList_OnPreviewMouseWheel(object sender, MouseWheelEventArgs e) =>
@@ -884,13 +884,13 @@ public partial class MainWindow : Window
     private void Favorites_OnDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is ListBox { SelectedItem: Song song })
-            _ = Vm.PlaySongFromListAsync(song, ActivePlaybackList.Favorites, startPlayback: false);
+            _ = Vm.PlaySongFromListAsync(song, ActivePlaybackList.Favorites, startPlayback: Vm.DoubleClickStartsPlayback);
     }
 
     private void Playlist_OnDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is ListBox { SelectedItem: Song song })
-            _ = Vm.PlaySongFromListAsync(song, ActivePlaybackList.Playlist, startPlayback: false);
+            _ = Vm.PlaySongFromListAsync(song, ActivePlaybackList.Playlist, startPlayback: Vm.DoubleClickStartsPlayback);
     }
 
     private void LibraryList_OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)

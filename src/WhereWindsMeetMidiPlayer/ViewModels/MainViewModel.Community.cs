@@ -431,6 +431,9 @@ public partial class MainViewModel
     /// <summary>Double-click: download + load the song paused at 0:00 without starting it.</summary>
     public Task PrepareCommunitySongAsync(CommunitySong? song) => PlayCommunitySongCoreAsync(song, startPlayback: false);
 
+    public Task OpenCommunitySongFromDoubleClickAsync(CommunitySong? song) =>
+        PlayCommunitySongCoreAsync(song, DoubleClickStartsPlayback);
+
     private async Task PlayCommunitySongCoreAsync(CommunitySong? song, bool startPlayback)
     {
         song ??= GetNavigationCommunitySong();

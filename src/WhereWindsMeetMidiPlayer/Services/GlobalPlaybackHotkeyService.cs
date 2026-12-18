@@ -22,6 +22,8 @@ public sealed class GlobalPlaybackHotkeyService : IDisposable
     private uint _vkStop = PlaybackHotkeyDefaults.Stop;
     private uint _vkPrevious = PlaybackHotkeyDefaults.Previous;
     private uint _vkNext = PlaybackHotkeyDefaults.Next;
+    private uint _vkOctaveDown = PlaybackHotkeyDefaults.OctaveDown;
+    private uint _vkOctaveUp = PlaybackHotkeyDefaults.OctaveUp;
 
     private readonly GameWindowService _gameWindow;
     private readonly Func<bool> _isHotkeyContextActive;
@@ -30,6 +32,8 @@ public sealed class GlobalPlaybackHotkeyService : IDisposable
     private readonly Action _onStop;
     private readonly Action _onPrevious;
     private readonly Action _onNext;
+    private readonly Action _onOctaveDown;
+    private readonly Action _onOctaveUp;
     private readonly Action _onSeekBackward;
     private readonly Action _onSeekForward;
     private readonly Dispatcher _dispatcher;
@@ -45,6 +49,8 @@ public sealed class GlobalPlaybackHotkeyService : IDisposable
         Action onStop,
         Action onPrevious,
         Action onNext,
+        Action onOctaveDown,
+        Action onOctaveUp,
         Action onSeekBackward,
         Action onSeekForward,
         Dispatcher dispatcher)
@@ -56,17 +62,21 @@ public sealed class GlobalPlaybackHotkeyService : IDisposable
         _onStop = onStop;
         _onPrevious = onPrevious;
         _onNext = onNext;
+        _onOctaveDown = onOctaveDown;
+        _onOctaveUp = onOctaveUp;
         _onSeekBackward = onSeekBackward;
         _onSeekForward = onSeekForward;
         _dispatcher = dispatcher;
     }
 
-    public void SetVirtualKeys(int playPause, int stop, int previous, int next)
+    public void SetVirtualKeys(int playPause, int stop, int previous, int next, int octaveDown, int octaveUp)
     {
         _vkPlayPause = (uint)playPause;
         _vkStop = (uint)stop;
         _vkPrevious = (uint)previous;
         _vkNext = (uint)next;
+        _vkOctaveDown = (uint)octaveDown;
+        _vkOctaveUp = (uint)octaveUp;
     }
 
     public void Start()
@@ -179,6 +189,18 @@ public sealed class GlobalPlaybackHotkeyService : IDisposable
         if (vk == _vkNext)
         {
             _dispatcher.BeginInvoke(_onNext);
+            return (IntPtr)1;
+        }
+
+        if (vk == _vkOctaveDown)
+        {
+            _dispatcher.BeginInvoke(_onOctaveDown);
+            return (IntPtr)1;
+        }
+
+        if (vk == _vkOctaveUp)
+        {
+            _dispatcher.BeginInvoke(_onOctaveUp);
             return (IntPtr)1;
         }
 

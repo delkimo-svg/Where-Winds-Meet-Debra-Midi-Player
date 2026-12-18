@@ -67,6 +67,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private bool _suppressPlaybackUi;
     private bool _historyPersistScheduled;
     private DateTime _lastPlaybackStatusUtc = DateTime.MinValue;
+    /// <summary>Focus-loss auto-pause is muted until this instant, right after we raise the game.</summary>
+    private DateTime _foregroundGraceUntil = DateTime.MinValue;
+    private DateTime _lastFakeActivationUtc = DateTime.MinValue;
+    [ObservableProperty] private bool _spoofGameFocus;
     private Dictionary<string, CatalogueTrack> _catalogueByCachedPath = new(StringComparer.OrdinalIgnoreCase);
 
     private CatalogueTrack? _nowPlayingCatalogueTrack;
@@ -242,9 +246,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private DispatcherTimer? _autoAdvanceTimer;
     private int _autoAdvanceTicksRemaining;
     private string? _gameStatusBeforeAutoAdvance;
-    private List<int>? _shuffleOrder;
-    private int _shuffleOrderCursor = -1;
-    private string? _shuffleOrderKey;
+    private readonly ShuffleHistory _shuffleHistory = new();
     private Song? _lastSelectedLibrarySong;
     private Song? _lastSelectedPlaylistSong;
     private Song? _lastSelectedFavoriteSong;
@@ -371,6 +373,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public string PlaybackHotkeyPreviousLabel => GetPlaybackHotkeyLabel(PlaybackHotkeyRole.Previous);
 
     public string PlaybackHotkeyNextLabel => GetPlaybackHotkeyLabel(PlaybackHotkeyRole.Next);
+
+    public string PlaybackHotkeyOctaveDownLabel => GetPlaybackHotkeyLabel(PlaybackHotkeyRole.OctaveDown);
+
+    public string PlaybackHotkeyOctaveUpLabel => GetPlaybackHotkeyLabel(PlaybackHotkeyRole.OctaveUp);
 
     public string PlaybackHotkeyCaptureStatus =>
         PlaybackHotkeyCapture is null ? string.Empty : L.T(UiText.KeybindEditorPressKey);
@@ -521,6 +527,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             () => StopCommand.Execute(null),
             () => PreviousCommand.Execute(null),
             () => NextCommand.Execute(null),
+            () => OctaveShiftDownCommand.Execute(null),
+            () => OctaveShiftUpCommand.Execute(null),
             () => SeekRelativeSeconds(-5),
             () => SeekRelativeSeconds(5),
             uiDispatcher);
@@ -657,6 +665,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _settings.Settings.FocusGameBeforePlay = false;
         WindowAlwaysOnTop = _settings.Settings.WindowAlwaysOnTop;
         PlaybackHotkeysGlobal = _settings.Settings.PlaybackHotkeysGlobal;
+        SpoofGameFocus = _settings.Settings.SpoofGameFocus;
         PrePlayCountdownSeconds = 1;
         _settings.Settings.PrePlayCountdownSeconds = 1;
         ApplyPracticeCountdownFromSettings();
@@ -830,6 +839,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         OnPropertyChanged(nameof(SelectedGameDisplayName));
         OnPropertyChanged(nameof(WindowTitleText));
+        OnPropertyChanged(nameof(IsSpoofGameFocusAvailable));
     }
 
     private static string ResolveGameKeyMappingFile(GameProfile game, string? presetId)
@@ -1911,6 +1921,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>Double-click: download + load the track paused at 0:00 without starting it.</summary>
     public Task PrepareCatalogueTrackAsync(CatalogueTrack? track) => PlayCatalogueTrackCoreAsync(track, startPlayback: false);
+
+    /// <summary>
+    /// Double-click plays right away, except on FFXIV where it only arms the song so the bard
+    /// can pick an instrument first and start with the play hotkey.
+    /// </summary>
+    public bool DoubleClickStartsPlayback => GameProfiles.Current != GameProfiles.FinalFantasyXiv;
+
+    public Task OpenCatalogueTrackFromDoubleClickAsync(CatalogueTrack? track) =>
+        PlayCatalogueTrackCoreAsync(track, DoubleClickStartsPlayback);
 
     private async Task PlayCatalogueTrackCoreAsync(CatalogueTrack? track, bool startPlayback)
     {
@@ -3427,6 +3446,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(PlaybackHotkeyStopLabel));
         OnPropertyChanged(nameof(PlaybackHotkeyPreviousLabel));
         OnPropertyChanged(nameof(PlaybackHotkeyNextLabel));
+        OnPropertyChanged(nameof(PlaybackHotkeyOctaveDownLabel));
+        OnPropertyChanged(nameof(PlaybackHotkeyOctaveUpLabel));
         NotifyTransportTooltips();
     }
 
@@ -3444,7 +3465,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             PlaybackHotkeySettingsHelper.GetVk(_settings.Settings, PlaybackHotkeyRole.PlayPause),
             PlaybackHotkeySettingsHelper.GetVk(_settings.Settings, PlaybackHotkeyRole.Stop),
             PlaybackHotkeySettingsHelper.GetVk(_settings.Settings, PlaybackHotkeyRole.Previous),
-            PlaybackHotkeySettingsHelper.GetVk(_settings.Settings, PlaybackHotkeyRole.Next));
+            PlaybackHotkeySettingsHelper.GetVk(_settings.Settings, PlaybackHotkeyRole.Next),
+            PlaybackHotkeySettingsHelper.GetVk(_settings.Settings, PlaybackHotkeyRole.OctaveDown),
+            PlaybackHotkeySettingsHelper.GetVk(_settings.Settings, PlaybackHotkeyRole.OctaveUp));
         NotifyPlaybackHotkeyLabels();
     }
 
@@ -3525,6 +3548,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         _gameWindow.ClearCache();
         var windows = _gameWindow.FindWindows(GameWindowTitleContains);
+        // Playback attaches by process alone (title is only a fallback), so a title that differs
+        // from the configured text — localized client, launcher build — must not report a failure.
+        if (windows.Count == 0)
+            windows = _gameWindow.FindWindows();
         if (windows.Count == 0)
         {
             var proc = _gameWindow.IsProcessRunning() ? "running" : "not running";
@@ -3547,6 +3574,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private void StartPlaybackFromCurrentPosition()
     {
+        EnsureGameForegroundIfRequired();
+
         // The engine resets its tempo multiplier on stop/load; the UI keeps the
         // saved per-song percent, so re-sync the engine with what is displayed.
         _playback.SetTempoMultiplier(PlaybackTempoPercent / 100.0);
@@ -3555,6 +3584,36 @@ public partial class MainViewModel : ObservableObject, IDisposable
             ChordRollDelayMs,
             _settings.Settings.MinKeyPressDurationMs,
             _settings.Settings.IdenticalKeyGapMs);
+    }
+
+    /// <summary>
+    /// Brings the game to the front for titles that ignore input while deactivated (NTE). The keys
+    /// still reach the window in the background — the game throws them away — so there is nothing
+    /// to fall back on but focus. Silent no-op for games that play fine in the background (WWM).
+    /// </summary>
+    private void EnsureGameForegroundIfRequired()
+    {
+        if (!GameProfiles.Current.RequiresForeground)
+            return;
+
+        if (UseFakeActivation)
+        {
+            // Experimental background play: leave the player in front and tell the game it is active.
+            if (!_gameWindow.IsGameFocused())
+                _gameWindow.SendFakeActivation();
+            _lastFakeActivationUtc = DateTime.UtcNow;
+            return;
+        }
+
+        // SetForegroundWindow lands a few frames later; without this the 100 ms tick below would
+        // see the old foreground window and pause the song it just started.
+        _foregroundGraceUntil = DateTime.UtcNow.AddSeconds(2);
+
+        if (_gameWindow.IsGameFocused())
+            return;
+
+        if (!_gameWindow.TryFocusGame(GameWindowTitleContains, out var message))
+            GameConnectionStatus = message;
     }
 
     [RelayCommand]
@@ -5418,47 +5477,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void InvalidateShuffleOrder() => _shuffleOrderKey = null;
-
-    private void EnsureShuffleOrder(int count)
+    private int ResolveAdjacentIndex(IReadOnlyList<string> keys, int current, bool forward)
     {
-        var key = $"{ResolveActivePlaybackList()}:{count}";
-        if (_shuffleOrder is not null && _shuffleOrderKey == key && _shuffleOrder.Count == count)
-            return;
-
-        _shuffleOrderKey = key;
-        _shuffleOrder = Enumerable.Range(0, count).OrderBy(_ => Random.Shared.Next()).ToList();
-        _shuffleOrderCursor = -1;
-    }
-
-    private int ResolveAdjacentIndex(int count, int current, bool forward)
-    {
+        var count = keys.Count;
         if (count <= 0)
             return 0;
 
         if (current < 0 || current >= count)
             current = 0;
 
-        if (Shuffle && forward && count > 1)
+        if (Shuffle && count > 1)
         {
-            EnsureShuffleOrder(count);
-            var position = _shuffleOrder!.IndexOf(current);
-            if (position < 0)
-                position = 0;
-
-            _shuffleOrderCursor = (position + 1) % count;
-            return _shuffleOrder[_shuffleOrderCursor];
-        }
-
-        if (Shuffle && !forward && count > 1)
-        {
-            EnsureShuffleOrder(count);
-            var position = _shuffleOrder!.IndexOf(current);
-            if (position < 0)
-                position = 0;
-
-            _shuffleOrderCursor = position <= 0 ? count - 1 : position - 1;
-            return _shuffleOrder[_shuffleOrderCursor];
+            var pick = forward
+                ? _shuffleHistory.Next(keys, current, Random.Shared)
+                : _shuffleHistory.Previous(keys, current);
+            if (pick >= 0)
+                return pick;
         }
 
         return forward
@@ -5556,7 +5590,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     }
 
                     var current = ResolveSongListIndex(songs, GetNavigationSongForList(ActivePlaybackList.Library));
-                    _activeListIndex = ResolveAdjacentIndex(songs.Count, current, forward);
+                    _activeListIndex = ResolveAdjacentIndex(songs.Select(x => x.FilePath).ToList(), current, forward);
                     _activePlaybackList = ActivePlaybackList.Library;
                     var song = songs[_activeListIndex];
                     SyncListSelectionForActivePlayback(ActivePlaybackList.Library, song);
@@ -5575,7 +5609,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     }
 
                     var current = ResolveCatalogueListIndex(tracks, GetNavigationCatalogueTrack());
-                    _activeListIndex = ResolveAdjacentIndex(tracks.Count, current, forward);
+                    _activeListIndex = ResolveAdjacentIndex(tracks.Select(x => x.Id).ToList(), current, forward);
                     _activePlaybackList = ActivePlaybackList.Catalogue;
                     var track = tracks[_activeListIndex];
                     SyncListSelectionForActivePlayback(ActivePlaybackList.Catalogue, catalogueTrack: track);
@@ -5594,7 +5628,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     }
 
                     var current = ResolveCommunityListIndex(communitySongs, GetNavigationCommunitySong());
-                    _activeListIndex = ResolveAdjacentIndex(communitySongs.Count, current, forward);
+                    _activeListIndex = ResolveAdjacentIndex(communitySongs.Select(x => x.Key).ToList(), current, forward);
                     _activePlaybackList = ActivePlaybackList.Community;
                     var communitySong = communitySongs[_activeListIndex];
                     SyncListSelectionForActivePlayback(ActivePlaybackList.Community, communitySong: communitySong);
@@ -5613,7 +5647,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     }
 
                     var current = ResolveSongListIndex(songs, GetNavigationSongForList(ActivePlaybackList.Favorites));
-                    _activeListIndex = ResolveAdjacentIndex(songs.Count, current, forward);
+                    _activeListIndex = ResolveAdjacentIndex(songs.Select(x => x.FilePath).ToList(), current, forward);
                     _activePlaybackList = ActivePlaybackList.Favorites;
                     var song = songs[_activeListIndex];
                     SetPrimaryListSelection(PrimarySelectionSource.Favorites, song);
@@ -5632,7 +5666,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     }
 
                     var current = ResolveSongListIndex(songs, GetNavigationSongForList(ActivePlaybackList.Playlist));
-                    _activeListIndex = ResolveAdjacentIndex(songs.Count, current, forward);
+                    _activeListIndex = ResolveAdjacentIndex(songs.Select(x => x.FilePath).ToList(), current, forward);
                     _activePlaybackList = ActivePlaybackList.Playlist;
                     var song = songs[_activeListIndex];
                     SyncListSelectionForActivePlayback(ActivePlaybackList.Playlist, song);
@@ -5733,6 +5767,33 @@ public partial class MainViewModel : ObservableObject, IDisposable
         UpdateProgress();
         if (!active)
             return;
+
+        // Background-play experiment: Windows tells the game it lost focus whenever another window
+        // is clicked, so keep re-asserting activation while the song plays.
+        if (_playback.State == PlaybackState.Playing
+            && UseFakeActivation
+            && DateTime.UtcNow - _lastFakeActivationUtc >= TimeSpan.FromMilliseconds(500))
+        {
+            _lastFakeActivationUtc = DateTime.UtcNow;
+            if (!_gameWindow.IsGameFocused())
+                _gameWindow.SendFakeActivation();
+        }
+
+        // NTE drops every key once its window is deactivated, so a song played in the background
+        // is silently lost. Pause instead of feeding notes into nothing.
+        if (_playback.State == PlaybackState.Playing
+            && GameProfiles.Current.RequiresForeground
+            && !UseFakeActivation
+            && DateTime.UtcNow >= _foregroundGraceUntil
+            && !_gameWindow.IsGameFocused())
+        {
+            _playback.Pause();
+            GameConnectionStatus =
+                $"Paused — {GameProfiles.Current.DisplayName} is not in front. " +
+                "It ignores keys while another window has focus. Click the game, then press play.";
+            _lastPlaybackStatusUtc = DateTime.UtcNow;
+            return;
+        }
 
         if (DateTime.UtcNow - _lastPlaybackStatusUtc < TimeSpan.FromSeconds(2))
             return;
@@ -6560,6 +6621,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
         L.F(UiText.ChromePlayerOpacity, PlayerChromeOpacityPercent);
 
 
+    /// <summary>The background-play experiment only matters for games that need the foreground.</summary>
+    public bool IsSpoofGameFocusAvailable => GameProfiles.Current.RequiresForeground;
+
+    private bool UseFakeActivation => SpoofGameFocus && GameProfiles.Current.RequiresForeground;
+
+    partial void OnSpoofGameFocusChanged(bool value)
+    {
+        _settings.Settings.SpoofGameFocus = value;
+        ScheduleSettingsSave();
+    }
+
     partial void OnPlaybackHotkeysGlobalChanged(bool value)
     {
         _settings.Settings.PlaybackHotkeysGlobal = value;
@@ -6594,7 +6666,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         _settings.Settings.Shuffle = value;
         ScheduleSettingsSave();
-        InvalidateShuffleOrder();
     }
 
     partial void OnRepeatChanged(bool value)

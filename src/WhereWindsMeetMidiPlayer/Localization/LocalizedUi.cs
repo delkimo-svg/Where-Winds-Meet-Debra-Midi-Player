@@ -28,6 +28,8 @@ public sealed partial class LocalizedUi : ObservableObject
     public string SettingsPlayback => L.T(UiText.SettingsPlayback);
     public string SettingsLiveMidi => L.T(UiText.SettingsLiveMidi);
     public string SettingsLiveMidiHint => L.T(UiText.SettingsLiveMidiHint);
+    public string SettingsSpoofGameFocus => L.T(UiText.SettingsSpoofGameFocus);
+    public string SettingsSpoofGameFocusHint => L.T(UiText.SettingsSpoofGameFocusHint);
     public string SettingsLiveMidiDevice => L.T(UiText.SettingsLiveMidiDevice);
     public string SettingsLiveMidiRefresh => L.T(UiText.SettingsLiveMidiRefresh);
     public string SettingsLiveMidiNoDevices => L.T(UiText.SettingsLiveMidiNoDevices);
@@ -105,6 +107,8 @@ public sealed partial class LocalizedUi : ObservableObject
     public string SettingsHotkeyStop => L.T(UiText.SettingsHotkeyStop);
     public string SettingsHotkeyPrevious => L.T(UiText.SettingsHotkeyPrevious);
     public string SettingsHotkeyNext => L.T(UiText.SettingsHotkeyNext);
+    public string SettingsHotkeyOctaveDown => L.T(UiText.SettingsHotkeyOctaveDown);
+    public string SettingsHotkeyOctaveUp => L.T(UiText.SettingsHotkeyOctaveUp);
     public string SettingsHotkeyReset => L.T(UiText.SettingsHotkeyReset);
     public string SettingsSmartTranspose => L.T(UiText.SettingsSmartTranspose);
     public string SettingsNoteDelay => L.T(UiText.SettingsNoteDelay);

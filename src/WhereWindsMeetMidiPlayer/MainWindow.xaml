@@ -332,6 +332,17 @@
                                         <Button Content="{Binding Ui.SettingsDetect}" Style="{StaticResource Button.Ghost}" Command="{Binding DetectGameWindowsCommand}"/>
                                     </StackPanel>
                                     <TextBlock Text="{Binding Ui.SettingsPlayback}" Style="{StaticResource Text.Title}" Margin="0,20,0,8"/>
+                                    <StackPanel Visibility="{Binding IsSpoofGameFocusAvailable, Converter={StaticResource BoolToVis}}">
+                                        <Grid Margin="0,0,0,4">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="72"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding Ui.SettingsSpoofGameFocus}" Style="{StaticResource Text.Muted}" VerticalAlignment="Center"/>
+                                            <ToggleButton Grid.Column="1" Style="{StaticResource Toggle.Debra}" IsChecked="{Binding SpoofGameFocus}"/>
+                                        </Grid>
+                                        <TextBlock Text="{Binding Ui.SettingsSpoofGameFocusHint}" Style="{StaticResource Text.Muted}" FontSize="9" Margin="0,2,0,8" TextWrapping="Wrap"/>
+                                    </StackPanel>
                                     <Grid Margin="0,0,0,4">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -407,6 +418,24 @@
                                         <TextBlock Text="{Binding Ui.SettingsHotkeyNext}" Style="{StaticResource Text.Muted}" VerticalAlignment="Center"/>
                                         <Button Grid.Column="1" Content="{Binding PlaybackHotkeyNextLabel}" Style="{StaticResource Button.Ghost}"
                                                 Command="{Binding BeginCapturePlaybackHotkeyCommand}" CommandParameter="{x:Static models:PlaybackHotkeyRole.Next}"/>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="88"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Ui.SettingsHotkeyOctaveDown}" Style="{StaticResource Text.Muted}" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="1" Content="{Binding PlaybackHotkeyOctaveDownLabel}" Style="{StaticResource Button.Ghost}"
+                                                Command="{Binding BeginCapturePlaybackHotkeyCommand}" CommandParameter="{x:Static models:PlaybackHotkeyRole.OctaveDown}"/>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="88"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Ui.SettingsHotkeyOctaveUp}" Style="{StaticResource Text.Muted}" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="1" Content="{Binding PlaybackHotkeyOctaveUpLabel}" Style="{StaticResource Button.Ghost}"
+                                                Command="{Binding BeginCapturePlaybackHotkeyCommand}" CommandParameter="{x:Static models:PlaybackHotkeyRole.OctaveUp}"/>
                                     </Grid>
                                     <TextBlock Text="{Binding PlaybackHotkeyCaptureStatus}" Style="{StaticResource Text.Muted}" FontSize="9" Margin="0,0,0,6"/>
                                     <Button Content="{Binding Ui.SettingsHotkeyReset}" Style="{StaticResource Button.Ghost}" HorizontalAlignment="Left"
