@@ -1,22 +1,30 @@
+using System.IO.Compression;
 using System.Net.Http;
 using System.Text.Json;
 using WhereWindsMeetMidiPlayer.Infrastructure;
 using WhereWindsMeetMidiPlayer.Models;
-using WhereWindsMeetMidiPlayer.Services.Discord;
 
 namespace WhereWindsMeetMidiPlayer.Services;
 
 public sealed class AppUpdateService
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(15) };
-    private readonly DiscordReleaseService _discordRelease = new();
+    /// <summary>
+    /// Manifest attached to every GitHub release by publish-github-release.ps1. "latest" always
+    /// resolves to the newest published release, so no token and no per-release URL is needed.
+    /// </summary>
+    public const string GitHubManifestUrl =
+        "https://github.com/delkimo-svg/Where-Winds-Meet-Debra-Midi-Player/releases/latest/download/debra-update-manifest.json";
+
+    private static readonly TimeSpan ManifestTimeout = TimeSpan.FromSeconds(15);
+    private const string StagingFolderName = ".debra-update";
+    private const string BackupSuffix = ".old-update";
 
     public string InstallDirectory =>
         AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
     public async Task<ReleaseManifest?> ResolveManifestAsync(
         AppSettings settings,
-        DiscordCredentials? discord = null,
         CancellationToken cancellationToken = default)
     {
         var localTestPath = Path.Combine(InstallDirectory, "debra-update-manifest.local.json");
@@ -39,21 +47,10 @@ public sealed class AppUpdateService
         if (!string.IsNullOrWhiteSpace(settings.ReleaseManifestUrl))
             return await FetchManifestAsync(settings.ReleaseManifestUrl, cancellationToken).ConfigureAwait(false);
 
-        discord ??= DiscordCredentialStore.Load();
-        if (discord is not null &&
-            !string.IsNullOrWhiteSpace(discord.ReleaseManifestChannelId) &&
-            !string.IsNullOrWhiteSpace(discord.ReleaseManifestMessageId))
-        {
-            try
-            {
-                return await _discordRelease.FetchManifestFromDiscordAsync(discord, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                AppPaths.WriteDiagnosticLog("update-manifest-discord", ex);
-            }
-        }
+        // GitHub only: the release is public, so the app needs no bot token to find an update.
+        var fromGitHub = await FetchManifestAsync(GitHubManifestUrl, cancellationToken).ConfigureAwait(false);
+        if (fromGitHub is not null)
+            return fromGitHub;
 
         var localPath = Path.Combine(InstallDirectory, "debra-update-manifest.json");
         if (File.Exists(localPath))
@@ -96,7 +93,11 @@ public sealed class AppUpdateService
 
         try
         {
-            var json = await Http.GetStringAsync(manifestUrl, cancellationToken).ConfigureAwait(false);
+            // The shared client allows 15 minutes for archives; a manifest must answer fast so an
+            // unreachable host does not hold up the fallbacks.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(ManifestTimeout);
+            var json = await Http.GetStringAsync(manifestUrl, timeout.Token).ConfigureAwait(false);
             return JsonSerializer.Deserialize<ReleaseManifest>(json, new JsonSerializerOptions
             {
                 PropertyNameCaseInsensitive = true
@@ -127,10 +128,7 @@ public sealed class AppUpdateService
     private static readonly string[] AllowedDownloadHostSuffixes =
     [
         "github.com",
-        "githubusercontent.com",
-        "discord.com",
-        "discordapp.com",
-        "discordapp.net"
+        "githubusercontent.com"
     ];
 
     private static bool IsAllowedDownloadUrl(string url) =>
@@ -193,6 +191,173 @@ public sealed class AppUpdateService
 
         return targetPath;
     }
+
+    /// <summary>Only flat portable ZIPs can be installed in place; a .rar is left for the user.</summary>
+    public bool CanAutoInstall(string archivePath) =>
+        archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+
+    public Task InstallArchiveAsync(string archivePath) => Task.Run(() => InstallArchive(archivePath));
+
+    /// <summary>
+    /// Swaps the install for the archive's content while the app is running. Windows refuses to
+    /// overwrite a running exe but lets it be renamed, so every changed file is renamed aside
+    /// (<see cref="BackupSuffix"/>) and the new one moved in. Any failure puts everything back,
+    /// leaving the old version intact. Leftovers are removed by <see cref="CleanUpAfterUpdate"/>.
+    /// </summary>
+    private void InstallArchive(string archivePath)
+    {
+        var install = InstallDirectory;
+        var staging = Path.Combine(install, StagingFolderName);
+        if (Directory.Exists(staging))
+            Directory.Delete(staging, recursive: true);
+
+        ZipFile.ExtractToDirectory(archivePath, staging);
+        if (!File.Exists(Path.Combine(staging, AppReleaseInfo.ExecutableFileName)))
+        {
+            TryDeleteDirectory(staging);
+            throw new InvalidOperationException(
+                $"The update archive does not contain {AppReleaseInfo.ExecutableFileName} at its root.");
+        }
+
+        var swapped = new List<(string Target, string? Backup)>();
+        try
+        {
+            foreach (var source in Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories))
+            {
+                var target = Path.Combine(install, Path.GetRelativePath(staging, source));
+                string? backup = null;
+                if (File.Exists(target))
+                {
+                    // Unchanged files (most assets) are left alone: some are held open by the UI.
+                    if (FilesAreIdentical(source, target))
+                        continue;
+
+                    backup = target + BackupSuffix;
+                    File.Delete(backup);
+                    File.Move(target, backup);
+                }
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                }
+
+                swapped.Add((target, backup));
+                File.Move(source, target);
+            }
+        }
+        catch
+        {
+            for (var i = swapped.Count - 1; i >= 0; i--)
+            {
+                var (target, backup) = swapped[i];
+                try
+                {
+                    File.Delete(target);
+                    if (backup is not null)
+                        File.Move(backup, target);
+                }
+                catch (Exception ex)
+                {
+                    AppPaths.WriteDiagnosticLog("update-install-rollback", ex);
+                }
+            }
+
+            TryDeleteDirectory(staging);
+            throw;
+        }
+
+        TryDeleteDirectory(staging);
+        try { File.Delete(archivePath); } catch { /* best effort */ }
+    }
+
+    public void StartInstalledVersion()
+    {
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = Path.Combine(InstallDirectory, AppReleaseInfo.ExecutableFileName),
+            WorkingDirectory = InstallDirectory,
+            UseShellExecute = true
+        });
+    }
+
+    /// <summary>
+    /// Removes what an in-place update left behind (renamed old files, staging folder). Runs in
+    /// the background at startup and retries, because the previous version may still be exiting.
+    /// </summary>
+    public static void CleanUpAfterUpdate()
+    {
+        var install = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        _ = Task.Run(async () =>
+        {
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                var pending = false;
+                try
+                {
+                    var leftovers = Directory.EnumerateFiles(install, "*" + BackupSuffix).ToList();
+                    var assets = Path.Combine(install, "Assets");
+                    if (Directory.Exists(assets))
+                        leftovers.AddRange(Directory.EnumerateFiles(assets, "*" + BackupSuffix, SearchOption.AllDirectories));
+
+                    foreach (var file in leftovers)
+                    {
+                        try { File.Delete(file); }
+                        catch { pending = true; }
+                    }
+
+                    var staging = Path.Combine(install, StagingFolderName);
+                    if (Directory.Exists(staging) && !TryDeleteDirectory(staging))
+                        pending = true;
+                }
+                catch (Exception ex)
+                {
+                    AppPaths.WriteDiagnosticLog("update-cleanup", ex);
+                    return;
+                }
+
+                if (!pending)
+                    return;
+
+                await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+        });
+    }
+
+    private static bool TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool FilesAreIdentical(string a, string b)
+    {
+        try
+        {
+            if (new FileInfo(a).Length != new FileInfo(b).Length)
+                return false;
+
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            using var streamA = OpenShared(a);
+            var hashA = sha.ComputeHash(streamA);
+            using var streamB = OpenShared(b);
+            return hashA.AsSpan().SequenceEqual(sha.ComputeHash(streamB));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static FileStream OpenShared(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     private static async Task<string> ComputeSha256Async(string path, CancellationToken cancellationToken)
     {

@@ -77,7 +77,8 @@ function Show-Size([string]$dir) {
 
 # After single-file publish, remove leftover multi-file artifacts (DLLs, locale folders, etc.).
 function Clean-PublishRoot([string]$publishDir) {
-    $keepNames = @('DebraMidiPlayer.exe', 'discord-catalogue.json', 'debra-update-manifest.json', 'debra-update-manifest.url')
+    # Since 2.0 no Discord config is shipped: the build must not carry any bot token.
+    $keepNames = @('DebraMidiPlayer.exe', 'debra-update-manifest.json', 'debra-update-manifest.url')
     Get-ChildItem $publishDir -File -ErrorAction SilentlyContinue |
         Where-Object { $keepNames -notcontains $_.Name } |
         Remove-Item -Force
@@ -86,70 +87,39 @@ function Clean-PublishRoot([string]$publishDir) {
         Remove-Item -Recurse -Force
 }
 
-function Copy-DiscordConfig([string]$publishDir) {
-    $src = Join-Path $root 'discord-catalogue.json'
-    if (-not (Test-Path $src)) {
-        Write-Host "  WARNING: discord-catalogue.json missing - copy discord-catalogue.json.example and fill in your bot."
-        return
+# Fails the build if a Discord config (bot token) is about to be shipped.
+function Assert-NoDiscordConfig([string]$publishDir) {
+    $found = Get-ChildItem $publishDir -Recurse -File -Filter 'discord-*.json' -ErrorAction SilentlyContinue
+    if ($found) {
+        throw "Refusing to ship a Discord config: $(($found | ForEach-Object FullName) -join ', ')"
     }
-    Copy-Item $src (Join-Path $publishDir 'discord-catalogue.json') -Force
-    $assetsDir = Join-Path $publishDir 'Assets'
-    New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
-    Copy-Item $src (Join-Path $assetsDir 'discord-catalogue.json') -Force
-    Write-Host "  Included discord-catalogue.json (live Discord for all players)"
 }
 
-function Copy-UpdateManifestExample([string]$publishDir) {
-    $src = Join-Path $root 'debra-update-manifest.example.json'
-    if (-not (Test-Path $src)) { return }
-    Copy-Item $src (Join-Path $publishDir 'debra-update-manifest.example.json') -Force
-    Write-Host '  Included debra-update-manifest.example.json (host manifest JSON on Discord CDN; optional debra-update-manifest.url beside exe)'
-}
-
+# Since 2.0 the portable build is a plain folder: exe, runtime DLLs and Assets side by side.
 function Sync-PortableFromStaging([string]$stagingDir, [string]$portableDir) {
     New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
-    Clean-PublishRoot $stagingDir
     Prune-Assets $stagingDir
-    Copy-DiscordConfig $stagingDir
-    Copy-UpdateManifestExample $stagingDir
-
-    foreach ($name in @('discord-catalogue.json', 'debra-update-manifest.example.json')) {
-        $src = Join-Path $stagingDir $name
-        if (Test-Path $src) {
-            Copy-Item $src (Join-Path $portableDir $name) -Force
-        }
+    Get-ChildItem $stagingDir -Recurse -File -Include '*.pdb', 'discord-*.json' -ErrorAction SilentlyContinue |
+        Remove-Item -Force
+    # Leftovers from pre-2.0 builds of this folder.
+    foreach ($name in @('discord-catalogue.json', 'debra-update-manifest.example.json', 'portable.rar')) {
+        $stale = Join-Path $portableDir $name
+        if (Test-Path $stale) { Remove-Item $stale -Force }
     }
 
-    $assetsSrc = Join-Path $stagingDir 'Assets'
-    $assetsDest = Join-Path $portableDir 'Assets'
-    if (Test-Path $assetsDest) {
-        Remove-Item $assetsDest -Recurse -Force
-    }
-    if (Test-Path $assetsSrc) {
-        New-Item -ItemType Directory -Force -Path $assetsDest | Out-Null
-        & robocopy $assetsSrc $assetsDest /E /IS /IT /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
-        if ($LASTEXITCODE -ge 8) { throw "robocopy Assets failed with exit code $LASTEXITCODE" }
-    }
+    # Mirror: files dropped from the build disappear from the folder too. The local update
+    # manifest overrides used for testing are left alone.
+    & robocopy $stagingDir $portableDir /MIR /XF debra-update-manifest.json debra-update-manifest.url /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy to the portable folder failed with exit code $LASTEXITCODE (is DebraMidiPlayer.exe running?)" }
 
-    $exeSrc = Join-Path $stagingDir 'DebraMidiPlayer.exe'
-    $exeDest = Join-Path $portableDir 'DebraMidiPlayer.exe'
-    if (Test-Path $exeSrc) {
-        try {
-            Copy-Item $exeSrc $exeDest -Force
-        }
-        catch {
-            $alt = Join-Path $portableDir 'DebraMidiPlayer.new.exe'
-            Copy-Item $exeSrc $alt -Force
-            Write-Host '  WARNING: DebraMidiPlayer.exe is running — built as DebraMidiPlayer.new.exe. Close the app, delete the old exe, rename .new.exe.' -ForegroundColor Yellow
-        }
-    }
+    Assert-NoDiscordConfig $portableDir
 }
 
 Get-Process -Name 'DebraMidiPlayer','WhereWindsMeetMidiPlayer' -ErrorAction SilentlyContinue |
     ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
 
 if ($Target -in 'portable', 'both', 'all') {
-    Write-Host 'Publishing portable (self-contained single .exe + Assets)...'
+    Write-Host 'Publishing portable (self-contained folder: exe + DLLs + Assets)...'
     Ensure-GeneralUserSoundFont (Join-Path $root 'src\WhereWindsMeetMidiPlayer')
     $staging = Join-Path $root 'release\portable-staging'
     $portable = Join-Path $root 'release\portable'
@@ -174,14 +144,13 @@ if ($Target -in 'single-file', 'all') {
     $single = Join-Path $root 'release\single-file'
     Clean-PublishRoot $single
     Prune-Assets $single
-    Copy-DiscordConfig $single
+    Assert-NoDiscordConfig $single
     Show-Size $single
 }
 
 Write-Host ''
 Write-Host 'Share release\portable\ (RAR or zip):'
 Write-Host '  DebraMidiPlayer.exe'
-Write-Host '  discord-catalogue.json'
-Write-Host '  debra-update-manifest.url (optional — one-line HTTPS URL to manifest JSON)'
 Write-Host '  Assets\'
-Write-Host 'No DLLs in the folder - runtime is bundled inside the .exe.'
+Write-Host 'No Discord config and no token: updates and catalogue are read from GitHub.'
+Write-Host 'Zip the whole folder: the exe needs the DLLs and Assets next to it.'

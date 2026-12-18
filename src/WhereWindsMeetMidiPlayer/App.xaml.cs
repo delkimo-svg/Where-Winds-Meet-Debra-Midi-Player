@@ -21,6 +21,7 @@ public partial class App : Application
             return;
 
         WindowPlacementHelper.RememberLaunchForegroundWindow();
+        AppUpdateService.CleanUpAfterUpdate();
 
         var settings = new AppSettingsService();
         settings.Load();

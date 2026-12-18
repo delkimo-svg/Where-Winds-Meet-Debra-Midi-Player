@@ -383,6 +383,7 @@ public partial class MainViewModel
     private void SetActivePlaybackContext(ActivePlaybackList list, CommunitySong song)
     {
         _activePlaybackList = list;
+        _playingListKind = list;
         _activeListIndex = FindCommunityIndex(GetFilteredCommunitySongs(), song);
     }
 
@@ -400,6 +401,13 @@ public partial class MainViewModel
     private int ResolveCommunityListIndex(IReadOnlyList<CommunitySong> songs, CommunitySong? selected)
     {
         selected ??= GetNavigationCommunitySong();
+
+        if (_advanceFromNowPlaying && _nowPlayingCommunitySong is not null)
+        {
+            var liveIndex = FindCommunityIndex(songs, _nowPlayingCommunitySong);
+            if (liveIndex >= 0)
+                return liveIndex;
+        }
 
         if (_activePlaybackList == ActivePlaybackList.Community &&
             _activeListIndex >= 0 &&
@@ -444,7 +452,7 @@ public partial class MainViewModel
         {
             CommunityStatusText = L.F(UiText.CommunityDownloading, song.DisplayTitle);
             var path = song.Origin == CommunityOrigin.Debra && song.DebraTrack is not null
-                ? await _discordCatalogue.ResolvePlayablePathAsync(song.DebraTrack, _discordCredentials?.BotToken)
+                ? await _gitHubCatalogue.ResolvePlayablePathAsync(song.DebraTrack)
                 : await _communityCatalogue.DownloadToCacheAsync(song);
 
             var librarySong = await Task.Run(() =>

@@ -87,23 +87,6 @@ function Get-ReleaseNotesPath {
     return $path
 }
 
-function Sync-DiscordCatalogueToPortable {
-    param([string]$Root = (Get-ProjectRoot))
-
-    $src = Join-Path $Root 'discord-catalogue.json'
-    if (-not (Test-Path $src)) {
-        Write-Host '  WARNING: discord-catalogue.json missing - skip portable sync.' -ForegroundColor Yellow
-        return
-    }
-
-    $portable = Join-Path $Root 'release\portable'
-    $assets = Join-Path $portable 'Assets'
-    New-Item -ItemType Directory -Force -Path $portable, $assets | Out-Null
-    Copy-Item $src (Join-Path $portable 'discord-catalogue.json') -Force
-    Copy-Item $src (Join-Path $assets 'discord-catalogue.json') -Force
-    Write-Host '  Synced discord-catalogue.json into release\portable\ (+ Assets\)'
-}
-
 function Assert-FlatPortableArchive {
     param([string]$ArchivePath)
 

@@ -155,7 +155,14 @@ public sealed class CommunityCatalogueService
         Directory.CreateDirectory(AppPaths.CommunityCacheFolder);
         var baseName = SanitizeFileName(Path.GetFileNameWithoutExtension(
             string.IsNullOrWhiteSpace(song.Filename) ? song.Title : song.Filename));
-        var targetPath = Path.Combine(AppPaths.CommunityCacheFolder, baseName + ".mid");
+        // Two arrangements often share a file name ("Canon in D.mid"): the entry key keeps
+        // them apart, otherwise the second one silently played the first one's file.
+        var keyPart = SanitizeFileName(song.Key);
+        if (keyPart.Length > 40)
+            keyPart = keyPart[^40..];
+        var targetPath = Path.Combine(
+            AppPaths.CommunityCacheFolder,
+            (keyPart.Length > 0 ? keyPart + "-" : string.Empty) + baseName + ".mid");
         if (File.Exists(targetPath) && new FileInfo(targetPath).Length > 0)
             return targetPath;
 

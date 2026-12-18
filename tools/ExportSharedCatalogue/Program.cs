@@ -6,10 +6,11 @@ if (args.Length < 1)
     Console.WriteLine("Export your Discord catalogue for all players (no bot needed for them).");
     Console.WriteLine();
     Console.WriteLine("Usage:");
-    Console.WriteLine("  ExportSharedCatalogue <output-folder>");
+    Console.WriteLine("  ExportSharedCatalogue <output-folder> [--config <discord-catalogue.json>]");
     Console.WriteLine();
-    Console.WriteLine("Uses discord-credentials.dat from %AppData%\\WhereWindsMeetMidiPlayer\\");
-    Console.WriteLine("  (run SeedDiscordCredentials first if needed).");
+    Console.WriteLine("Reads the bot token from --config (the maintainer's discord-catalogue.json, never shipped),");
+    Console.WriteLine("or from discord-credentials.dat in %AppData%\\WhereWindsMeetMidiPlayer\\.");
+    Console.WriteLine("Run it again on the same folder to add new songs only.");
     Console.WriteLine();
     Console.WriteLine("Output:");
     Console.WriteLine("  <folder>\\shared-catalogue.json");
@@ -19,10 +20,28 @@ if (args.Length < 1)
     return 1;
 }
 
-var creds = DiscordCredentialStore.Load();
-if (creds is null)
+DiscordCredentials? creds;
+var configIndex = Array.IndexOf(args, "--config");
+if (configIndex >= 0)
 {
-    Console.Error.WriteLine("No discord-credentials.dat found. Run SeedDiscordCredentials first.");
+    if (configIndex + 1 >= args.Length || !File.Exists(args[configIndex + 1]))
+    {
+        Console.Error.WriteLine("--config needs the path of an existing discord-catalogue.json.");
+        return 1;
+    }
+
+    creds = System.Text.Json.JsonSerializer.Deserialize<DiscordCredentials>(
+        File.ReadAllText(args[configIndex + 1]),
+        new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+}
+else
+{
+    creds = DiscordCredentialStore.Load();
+}
+
+if (creds is null || string.IsNullOrWhiteSpace(creds.BotToken))
+{
+    Console.Error.WriteLine("No Discord bot token found. Pass --config <discord-catalogue.json>.");
     return 1;
 }
 
@@ -52,12 +71,9 @@ try
         outputDir,
         progress);
 
-    var configPath = Path.Combine(outputDir, "Assets");
-    Directory.CreateDirectory(configPath);
     Console.WriteLine();
-    Console.WriteLine($"Success. Copy contents of:");
+    Console.WriteLine("Success. Commit and push this folder to the public catalogue repository:");
     Console.WriteLine($"  {outputDir}");
-    Console.WriteLine("into your release folder next to WhereWindsMeetMidiPlayer.exe");
     return 0;
 }
 catch (Exception ex)

@@ -4,7 +4,7 @@ namespace WhereWindsMeetMidiPlayer.Helpers;
 /// Live shuffle: every "next" is a fresh random draw, never a precomputed order,
 /// so picking a song by hand never replays the same sequence afterwards.
 /// A song cannot come back before <see cref="RepeatWindow"/> other songs have played
-/// (or the whole list, when it is shorter). "Previous" walks back through what
+/// (half the list, when it is shorter, so short lists still come out in a new order). "Previous" walks back through what
 /// actually played, and "next" after going back replays that path forward.
 /// </summary>
 public sealed class ShuffleHistory
@@ -38,7 +38,9 @@ public sealed class ShuffleHistory
             _history.RemoveAt(_cursor + 1);
         }
 
-        var window = Math.Min(RepeatWindow, keys.Count - 1);
+        // Half the list at most: with "all but one" a short list had a single candidate left at
+        // every draw, so it replayed in the same order forever.
+        var window = Math.Min(RepeatWindow, Math.Max(1, keys.Count / 2));
         var recent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = _cursor; i >= 0 && recent.Count < window; i--)
             recent.Add(_history[i]);

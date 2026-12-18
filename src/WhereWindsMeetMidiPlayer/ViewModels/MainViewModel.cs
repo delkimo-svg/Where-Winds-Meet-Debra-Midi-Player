@@ -42,6 +42,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly CollectionViewSource _playlistViewSource = new();
     private readonly DiscordCatalogueService _discordCatalogue = new();
     private readonly SharedCatalogueService _sharedCatalogue = new();
+    private readonly GitHubCatalogueService _gitHubCatalogue = new();
     private readonly AppUpdateService _appUpdate = new();
     private readonly GlobalPlaybackHotkeyService _globalHotkey;
     private ReleaseManifest? _pendingUpdateManifest;
@@ -80,6 +81,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private string? _deferredPlaylistPath;
     private ActivePlaybackList _activePlaybackList = ActivePlaybackList.None;
     private int _activeListIndex = -1;
+
+    // The list the playing song was started from. Browsing another tab or clicking a song
+    // elsewhere changes _activePlaybackList, but must not redirect Next / auto-play.
+    private ActivePlaybackList _playingListKind = ActivePlaybackList.None;
+
+    // True while Next / Previous / auto-play continue from the song that is playing: the
+    // position is then looked up in the live list, not taken from an index that a search,
+    // a sort or a removal has since made stale.
+    private bool _advanceFromNowPlaying;
     private Song? _nowPlaying;
     private HistoryItem? _activeHistoryItem;
     private int _nowPlayingNoteCount;
@@ -185,7 +195,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string? _catalogueStyleFilter;
     [ObservableProperty] private CatalogueTrack? _selectedCatalogueTrack;
     [ObservableProperty] private string _catalogueStatsText = "0 tracks";
-    [ObservableProperty] private string _catalogueStatusText = "Connecting to Discord catalogue…";
+    [ObservableProperty] private string _catalogueStatusText = "Loading the catalogue…";
     [ObservableProperty] private string _historyStatsText = "0 plays";
 
     [ObservableProperty] private bool _isCatalogueLoading;
@@ -532,6 +542,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             () => SeekRelativeSeconds(-5),
             () => SeekRelativeSeconds(5),
             uiDispatcher);
+        _globalHotkey.CanShiftOctave = () => _nowPlaying is not null || _songPreparedNotStarted;
 
         NavItems.Add(new NavItemViewModel { Section = NavigationSection.Library, Icon = "📚" });
         NavItems.Add(new NavItemViewModel { Section = NavigationSection.Catalogue, Icon = "☁" });
@@ -944,7 +955,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var path = Path.Combine(AppPaths.KeyMapsFolder, fileName);
         if (!File.Exists(path))
             path = _keyMapping.EnsureDefaultKeyMap(fileName);
-        _keyMapping.LoadFromFile(path);
+        try
+        {
+            _keyMapping.LoadFromFile(path);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or IOException)
+        {
+            // A hand-edited or truncated keymap used to stop the app from starting at all.
+            // Set it aside and fall back to this game's default layout.
+            AppPaths.WriteDiagnosticLog("keymap-load", ex);
+            try { File.Move(path, path + ".bad", overwrite: true); } catch { /* keep going */ }
+            fileName = GameProfiles.Current.DefaultKeyMapFile;
+            presetId = null;
+            var fallback = Path.Combine(AppPaths.KeyMapsFolder, fileName);
+            if (!File.Exists(fallback))
+                fallback = _keyMapping.EnsureDefaultKeyMap(fileName);
+            _keyMapping.LoadFromFile(fallback);
+        }
+
         _settings.Settings.KeyMappingFile = fileName;
         _settings.Settings.KeyboardLayoutPresetId = presetId
             ?? GameKeyboardLayoutPresets.FindByFileName(GameProfiles.StripKeyMapPrefix(fileName))?.Id;
@@ -1309,13 +1337,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private async Task RefreshUpdateAvailabilityAsync()
     {
-        var manifest = await _appUpdate.ResolveManifestAsync(_settings.Settings, _discordCredentials)
+        var manifest = await _appUpdate.ResolveManifestAsync(_settings.Settings)
             .ConfigureAwait(false);
         var available = _appUpdate.IsUpdateAvailable(manifest, _settings.Settings.LastDismissedUpdateVersion);
 
         if (manifest is null)
             AppPaths.WriteDiagnosticLog("update-check", new InvalidOperationException(
-                "No release manifest resolved. Ensure discord-catalogue.json includes releaseManifestChannelId and releaseManifestMessageId, or set a manifest URL in Settings."));
+                "No release manifest resolved. The latest GitHub release has no debra-update-manifest.json asset, or GitHub is unreachable."));
 
         await UiDispatcher.RunAsync(() =>
         {
@@ -1749,7 +1777,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     {
                         await ApplyCatalogueTracksAsync(
                                 cachedTracks,
-                                $"{cachedTracks.Count} tracks (cached) — syncing Discord…")
+                                $"{cachedTracks.Count} tracks (cached) — syncing…")
                             .ConfigureAwait(true);
                     }
                     finally
@@ -1761,11 +1789,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 ScheduleEnrichCatalogueDurations(cachedTracks);
             }
 
-            if (_discordCredentials is not null)
-                await FetchCatalogueFromDiscordAsync(showErrors: false).ConfigureAwait(false);
-            else
-                await UiDispatcher.RunAsync(() =>
-                    CatalogueStatusText = "Missing discord-catalogue.json — see discord-catalogue.json.example");
+            await FetchCatalogueFromDiscordAsync(showErrors: false).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1797,56 +1821,26 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private async Task FetchCatalogueFromDiscordAsync(bool showErrors)
     {
-        _discordCredentials ??= DiscordCredentialStore.Load();
-        if (_discordCredentials is null ||
-            string.IsNullOrWhiteSpace(_discordCredentials.BotToken) ||
-            string.IsNullOrWhiteSpace(_discordCredentials.GuildId))
-        {
-            if (showErrors)
-            {
-                DebraDialogs.Info(
-                    "Discord Catalogue",
-                    "Discord catalogue is not configured.\n\n" +
-                    "Place discord-catalogue.json next to the .exe (see discord-catalogue.json.example).");
-            }
-
-            return;
-        }
-
-        if (!ulong.TryParse(_discordCredentials.GuildId.Trim(), out var guildId))
-        {
-            if (showErrors)
-                DebraDialogs.Warning("Discord Catalogue", "Guild ID must be numeric.");
-            return;
-        }
-
-        ulong? categoryId = null;
-        if (!string.IsNullOrWhiteSpace(_discordCredentials.CategoryChannelId) &&
-            ulong.TryParse(_discordCredentials.CategoryChannelId.Trim(), out var cat))
-            categoryId = cat;
-
+        // Since 2.0 the catalogue comes from the public GitHub repository: no token, no setup.
         try
         {
             UiDispatcher.Run(() =>
             {
                 IsCatalogueLoading = true;
-                CatalogueStatusText = "Connecting to Discord…";
+                CatalogueStatusText = "Loading the catalogue…";
             });
 
-            var progress = new Progress<string>(s => UiDispatcher.Run(() => CatalogueStatusText = s));
-            var tracks = await _discordCatalogue.FetchCatalogueAsync(
-                _discordCredentials.BotToken,
-                guildId,
-                categoryId,
-                null,
-                progress).ConfigureAwait(false);
+            var tracks = await _gitHubCatalogue.FetchCatalogueAsync().ConfigureAwait(false);
+            // An empty index is a publishing accident, not an empty catalogue: keep the cached list.
+            if (tracks.Count == 0)
+                throw new InvalidOperationException("The catalogue index is empty.");
 
             await UiDispatcher.RunAsync(async () =>
             {
                 IsCatalogueLoading = true;
                 try
                 {
-                    await ApplyCatalogueTracksAsync(tracks, $"Loaded {tracks.Count} tracks from Discord.");
+                    await ApplyCatalogueTracksAsync(tracks, $"Loaded {tracks.Count} tracks.");
                     _discordCatalogue.SaveCatalogueIndex(tracks);
                 }
                 finally
@@ -1858,9 +1852,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
-            UiDispatcher.Run(() => CatalogueStatusText = "Discord sync failed.");
+            AppPaths.WriteDiagnosticLog("catalogue-sync", ex);
+            UiDispatcher.Run(() => CatalogueStatusText = "Catalogue sync failed.");
             if (showErrors)
-                UiDispatcher.Run(() => DebraDialogs.Error("Discord Catalogue", ex.Message));
+                UiDispatcher.Run(() => DebraDialogs.Error("Catalogue", ex.Message));
         }
         finally
         {
@@ -1940,8 +1935,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             CatalogueStatusText = $"Downloading {track.DisplayTitle}…";
-            var path = await _discordCatalogue.ResolvePlayablePathAsync(
-                track, _discordCredentials?.BotToken).ConfigureAwait(true);
+            var path = await _gitHubCatalogue.ResolvePlayablePathAsync(track).ConfigureAwait(true);
             if (!string.IsNullOrWhiteSpace(path))
                 _catalogueByCachedPath[path] = track;
 
@@ -2029,8 +2023,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (track is null)
             return null;
 
-        var path = await _discordCatalogue.ResolvePlayablePathAsync(
-            track, _discordCredentials?.BotToken);
+        var path = await _gitHubCatalogue.ResolvePlayablePathAsync(track);
         return _library.AddFile(path, SmartTranspose, StrictNoteRange, track.Title);
     }
 
@@ -3254,6 +3247,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }, token);
     }
 
+    /// <summary>
+    /// A playlist that has no file yet never takes over an existing one: auto-saving a fresh
+    /// unnamed list used to replace the "New playlist" already on disk, without a word.
+    /// </summary>
+    private static string NewPlaylistPathWithoutOverwrite(string name)
+    {
+        var path = PlaylistService.DefaultPlaylistPath(name);
+        for (var n = 2; File.Exists(path) && n < 1000; n++)
+            path = PlaylistService.DefaultPlaylistPath($"{name} {n}");
+        return path;
+    }
+
     private async Task PersistCurrentPlaylistAsync(string? targetPath = null)
     {
         SyncCurrentPlaylistFromUi();
@@ -3261,7 +3266,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         var path = targetPath
                    ?? _currentPlaylistPath
-                   ?? PlaylistService.DefaultPlaylistPath(_currentPlaylist.Name);
+                   ?? NewPlaylistPathWithoutOverwrite(_currentPlaylist.Name);
 
         try
         {
@@ -3947,8 +3952,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
 
         var song = _nowPlaying;
-        var positionMs = _playback.CurrentPositionMs;
-        var resumeState = _playback.State;
 
         try
         {
@@ -3972,6 +3975,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
             await UiDispatcher.RunAsync(() =>
             {
+                // The prepare ran while the song kept playing: take the position and state now, not
+                // from before it, or playback jumps back and replays what was just heard. And a
+                // song changed meanwhile must not get the old song's schedule.
+                if (!ReferenceEquals(_nowPlaying, song))
+                    return;
+
+                var positionMs = _playback.CurrentPositionMs;
+                var resumeState = _playback.State;
+
                 _suppressPlaybackUi = true;
                 try
                 {
@@ -5325,6 +5337,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private void SetActivePlaybackContext(ActivePlaybackList list, Song song)
     {
         _activePlaybackList = list;
+        _playingListKind = list;
         _activeListIndex = list switch
         {
             ActivePlaybackList.Library => FindSongIndex(GetFilteredLibrarySongs(), song),
@@ -5337,6 +5350,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private void SetActivePlaybackContext(ActivePlaybackList list, CatalogueTrack track)
     {
         _activePlaybackList = list;
+        _playingListKind = list;
         _activeListIndex = FindCatalogueIndex(GetFilteredCatalogueTracks(), track);
     }
 
@@ -5364,6 +5378,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private int ResolveSongListIndex(IReadOnlyList<Song> songs, Song? selected)
     {
+        if (_advanceFromNowPlaying && _nowPlaying is not null)
+        {
+            var liveIndex = FindSongIndex(songs, _nowPlaying);
+            if (liveIndex >= 0)
+                return liveIndex;
+        }
+
         if (_activeListIndex >= 0 && _activeListIndex < songs.Count)
             return _activeListIndex;
 
@@ -5387,6 +5408,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private int ResolveCatalogueListIndex(IReadOnlyList<CatalogueTrack> tracks, CatalogueTrack? selected)
     {
         selected ??= GetNavigationCatalogueTrack();
+
+        if (_advanceFromNowPlaying && _nowPlayingCatalogueTrack is not null)
+        {
+            var liveIndex = FindCatalogueIndex(tracks, _nowPlayingCatalogueTrack);
+            if (liveIndex >= 0)
+                return liveIndex;
+        }
 
         if (_activePlaybackList == ActivePlaybackList.Catalogue &&
             _activeListIndex >= 0 &&
@@ -5574,7 +5602,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private async Task AdvanceActiveListAsync(bool forward, bool autoStart)
     {
-        var listKind = ResolveActivePlaybackList();
+        // Continuing a song that plays (Next, Previous, auto-play): stay in the list it came
+        // from. Only when nothing plays does the list being browsed decide.
+        var listKind = autoStart && _playingListKind != ActivePlaybackList.None
+            ? _playingListKind
+            : ResolveActivePlaybackList();
+        _advanceFromNowPlaying = autoStart;
 
         try
         {
@@ -6427,7 +6460,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedNoteMappingModeChanged(NoteMappingModeOption? value)
     {
-        if (value is not null)
+        // Only a choice made by hand becomes the default for new songs: loading a song that
+        // has its own saved mode must not change what every other song opens with.
+        if (value is not null && !_suppressPlaybackCalibrationChange)
         {
             _settings.Settings.DefaultNoteMappingMode = value.Mode;
             ScheduleSettingsSave();
@@ -6604,7 +6639,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (_nowPlaying is null)
                 return;
 
-            if (_playback.State is PlaybackState.Playing or PlaybackState.Paused)
+            // Also the double-click "prepared at 0:00" state (Stopped): an octave shift or a track
+            // mute made before pressing Play must be in the schedule that starts.
+            if (_songPreparedNotStarted || _playback.State is PlaybackState.Playing or PlaybackState.Paused)
                 await ReprepareCurrentSongScheduleAsync();
         });
     }

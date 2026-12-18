@@ -43,11 +43,29 @@ if (-not (Test-Path $archive)) {
 }
 
 $tag = "v$Version"
+
+# The app reads this manifest from releases/latest/download/ to detect and install updates,
+# so it must be attached to every release, next to the ZIP it describes.
+$repo = gh repo view --json nameWithOwner -q .nameWithOwner
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($repo)) { throw 'Could not resolve the GitHub repository (gh repo view).' }
+$archiveName = Split-Path $archive -Leaf
+$sha256 = (Get-FileHash $archive -Algorithm SHA256).Hash
+$manifest = [ordered]@{
+    version      = $Version
+    fileName     = $archiveName
+    downloadUrl  = "https://github.com/$repo/releases/download/$tag/$archiveName"
+    publishedAt  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    sha256       = $sha256
+    releaseNotes = [System.IO.File]::ReadAllText((Resolve-Path $NotesFile), [System.Text.Encoding]::UTF8)
+}
+$manifestPath = Join-Path $root 'release\debra-update-manifest.json'
+[System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
+Write-Host "  Manifest: $manifestPath (SHA-256 $sha256)"
+
 Write-Host "Creating GitHub release $tag..."
-gh release create $tag $archive --title "Debra Midi Player $Version" --notes-file $NotesFile
+gh release create $tag $archive $manifestPath --title "Debra Midi Player $Version" --notes-file $NotesFile
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host ''
 Write-Host "GitHub release $tag published."
-Write-Host "Copy the asset download URL for Discord publish:"
-Write-Host "  gh release view $tag --json url -q .url"
+Write-Host "Installed players (2.0 and later) pick it up on their next start."

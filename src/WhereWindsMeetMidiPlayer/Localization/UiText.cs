@@ -334,6 +334,8 @@ public static class UiText
     public const string UpdateOverlayDownloading = "UpdateOverlay_Downloading";
     public const string UpdateOverlaySaved = "UpdateOverlay_Saved";
     public const string UpdateOverlayClosing = "UpdateOverlay_Closing";
+    public const string UpdateOverlayInstalling = "UpdateOverlay_Installing";
+    public const string UpdateOverlayRestarting = "UpdateOverlay_Restarting";
     public const string UpdateOverlayFailed = "UpdateOverlay_Failed";
     public const string UpdateOverlayExtractHint = "UpdateOverlay_ExtractHint";
     public const string PatreonRewardsTitle = "PatreonRewards_Title";

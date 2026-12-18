@@ -138,6 +138,9 @@ public sealed class GlobalPlaybackHotkeyService : IDisposable
         }
     }
 
+    /// <summary>Whether an octave hotkey has a song to act on; when false the key is not swallowed.</summary>
+    public Func<bool>? CanShiftOctave { get; set; }
+
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
         // Alt+key arrives as WM_SYSKEYDOWN — needed for the Alt+arrow seek keys.
@@ -192,13 +195,17 @@ public sealed class GlobalPlaybackHotkeyService : IDisposable
             return (IntPtr)1;
         }
 
-        if (vk == _vkOctaveDown)
+        // With no song loaded an octave key has nothing to shift: leave it to the game
+        // (F7/F8 target party members in FFXIV by default).
+        var canShiftOctave = CanShiftOctave?.Invoke() ?? true;
+
+        if (vk == _vkOctaveDown && canShiftOctave)
         {
             _dispatcher.BeginInvoke(_onOctaveDown);
             return (IntPtr)1;
         }
 
-        if (vk == _vkOctaveUp)
+        if (vk == _vkOctaveUp && canShiftOctave)
         {
             _dispatcher.BeginInvoke(_onOctaveUp);
             return (IntPtr)1;

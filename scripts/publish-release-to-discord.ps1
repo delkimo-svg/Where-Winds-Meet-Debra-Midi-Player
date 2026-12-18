@@ -99,14 +99,6 @@ Write-Host 'Publishing to Discord...'
 dotnet @publishArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-if ($UpdateConfig) {
-    Sync-DiscordCatalogueToPortable -Root $root
-    if ($resolvedArchive -and -not $ManifestOnly) {
-        Write-Host 'Re-packing portable archive with updated discord-catalogue.json...'
-        $resolvedArchive = Pack-PortableArchive -Version $Version -Root $root -Format $Format
-    }
-}
-
 Write-Host ''
 Write-Host 'Discord publish complete.'
 Write-Host "  Ship release\portable\ or $resolvedArchive to players."

@@ -63,7 +63,10 @@ public partial class UpdateOverlayViewModel : ObservableObject
             DownloadComplete = true;
             StatusText = L.F(UiText.UpdateOverlaySaved, Path.GetFileName(path));
 
-            // Hand off to the extraction: reveal the archive in Explorer, then close the
+            if (_updates.CanAutoInstall(path) && await TryInstallAndRestartAsync(path))
+                return;
+
+            // Manual fallback (a .rar, or the in-place install failed) — hand off to the extraction: reveal the archive in Explorer, then close the
             // player so DebraMidiPlayer.exe is no longer locked when the user extracts.
             OpenDownloadedArchive(path);
             StatusText = L.T(UiText.UpdateOverlayClosing);
@@ -80,6 +83,37 @@ public partial class UpdateOverlayViewModel : ObservableObject
             IsDownloading = false;
             OnPropertyChanged(nameof(CanDownload));
         }
+    }
+
+    /// <summary>Installs the downloaded ZIP in place and relaunches. False = fall back to manual.</summary>
+    private async Task<bool> TryInstallAndRestartAsync(string archivePath)
+    {
+        try
+        {
+            StatusText = L.T(UiText.UpdateOverlayInstalling);
+            await _updates.InstallArchiveAsync(archivePath);
+        }
+        catch (Exception ex)
+        {
+            AppPaths.WriteDiagnosticLog("update-install", ex);
+            return false;
+        }
+
+        // The new version is on disk from here on: closing is the only way forward.
+        StatusText = L.T(UiText.UpdateOverlayRestarting);
+        await Task.Delay(1200);
+        try
+        {
+            _updates.StartInstalledVersion();
+        }
+        catch (Exception ex)
+        {
+            AppPaths.WriteDiagnosticLog("update-restart", ex);
+        }
+
+        _onClose();
+        System.Windows.Application.Current?.Shutdown();
+        return true;
     }
 
     partial void OnIsDownloadingChanged(bool value) => OnPropertyChanged(nameof(CanDownload));

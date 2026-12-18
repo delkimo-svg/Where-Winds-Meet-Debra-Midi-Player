@@ -7,6 +7,9 @@ namespace WhereWindsMeetMidiPlayer.Services.Audio;
 
 /// <summary>
 /// SoundFont-based software synth (MeltySynth + GeneralUser GS) for chart and monitor playback.
+/// Only Practice uses it, so the 31 MB SoundFont is loaded on a background thread the first time
+/// the engine is activated, and the audio device is paused whenever it is not needed: playing
+/// into a game costs neither the memory nor a permanently running audio thread.
 /// </summary>
 public sealed class MidiSoundEngine : ISampleProvider, IDisposable
 {
@@ -15,48 +18,108 @@ public sealed class MidiSoundEngine : ISampleProvider, IDisposable
     private const float SoundFontHeadroom = 0.58f;
 
     private readonly object _gate = new();
-    private readonly Synthesizer? _synth;
-    private readonly WaveOutEvent? _output;
+    private readonly string? _soundFontPath;
+    private Synthesizer? _synth;
+    private WaveOutEvent? _output;
+    private Task? _loadTask;
+    private bool _active;
+    private bool _loadFailed;
+    private float[] _left = [];
+    private float[] _right = [];
     private readonly List<ScheduledNoteOff> _scheduledOffs = new();
     private float _masterVolume = 0.85f;
     private bool _disposed;
 
     public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, 2);
 
-    public bool IsAvailable { get; private set; }
+    /// <summary>True when the SoundFont is present; the synth itself loads on first activation.</summary>
+    public bool IsAvailable => _soundFontPath is not null && !_loadFailed;
 
     public MidiSoundEngine()
     {
-        try
+        _soundFontPath = ResolveSoundFontPath();
+        if (_soundFontPath is null)
         {
-            var soundFontPath = ResolveSoundFontPath();
-            if (soundFontPath is null)
+            AppPaths.WriteDiagnosticLog(
+                "midi-sound-engine-init",
+                new FileNotFoundException("GeneralUser GS SoundFont not found under Assets\\Sounds."));
+        }
+    }
+
+    /// <summary>
+    /// Turns the synth on (loading it in the background the first time) or pauses its audio
+    /// device. Notes sent before the load finishes are dropped, so activate it ahead of use.
+    /// </summary>
+    public void SetActive(bool active)
+    {
+        lock (_gate)
+        {
+            _active = active;
+            if (_disposed || !IsAvailable)
+                return;
+
+            if (_output is null)
             {
-                AppPaths.WriteDiagnosticLog(
-                    "midi-sound-engine-init",
-                    new FileNotFoundException("GeneralUser GS SoundFont not found under Assets\\Sounds."));
-                IsAvailable = false;
+                if (active)
+                    _loadTask ??= Task.Run(Load);
                 return;
             }
 
+            try
+            {
+                if (active)
+                {
+                    _output.Play();
+                }
+                else
+                {
+                    _scheduledOffs.Clear();
+                    _synth?.NoteOffAll(immediate: true);
+                    _output.Pause();
+                }
+            }
+            catch (Exception ex)
+            {
+                AppPaths.WriteDiagnosticLog("midi-sound-engine-activate", ex);
+            }
+        }
+    }
+
+    private void Load()
+    {
+        try
+        {
             var settings = new SynthesizerSettings(SampleRate)
             {
                 MaximumPolyphony = 64,
                 EnableReverbAndChorus = true
             };
 
-            _synth = new Synthesizer(soundFontPath, settings);
-            InitializePrograms();
+            var synth = new Synthesizer(_soundFontPath!, settings);
+            InitializePrograms(synth);
+            var output = new WaveOutEvent { DesiredLatency = 120 };
 
-            _output = new WaveOutEvent { DesiredLatency = 120 };
-            _output.Init(this);
-            _output.Play();
-            IsAvailable = true;
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    output.Dispose();
+                    return;
+                }
+
+                _left = new float[synth.BlockSize];
+                _right = new float[synth.BlockSize];
+                _synth = synth;
+                output.Init(this);
+                _output = output;
+                if (_active)
+                    output.Play();
+            }
         }
         catch (Exception ex)
         {
             AppPaths.WriteDiagnosticLog("midi-sound-engine-init", ex);
-            IsAvailable = false;
+            _loadFailed = true;
         }
     }
 
@@ -65,7 +128,7 @@ public sealed class MidiSoundEngine : ISampleProvider, IDisposable
 
     public void NoteOn(int noteNumber, int velocity, long durationMs = 0)
     {
-        if (!IsAvailable || _synth is null || noteNumber is < 0 or > 127)
+        if (_synth is null || noteNumber is < 0 or > 127)
             return;
 
         velocity = Math.Clamp(velocity, 1, 127);
@@ -83,7 +146,7 @@ public sealed class MidiSoundEngine : ISampleProvider, IDisposable
 
     public void NoteOff(int noteNumber)
     {
-        if (!IsAvailable || _synth is null || noteNumber is < 0 or > 127)
+        if (_synth is null || noteNumber is < 0 or > 127)
             return;
 
         lock (_gate)
@@ -107,7 +170,7 @@ public sealed class MidiSoundEngine : ISampleProvider, IDisposable
 
     public int Read(float[] buffer, int offset, int count)
     {
-        if (!IsAvailable || _synth is null)
+        if (_synth is null)
         {
             Array.Clear(buffer, offset, count);
             return count;
@@ -125,8 +188,9 @@ public sealed class MidiSoundEngine : ISampleProvider, IDisposable
             while (written < frames)
             {
                 var blockFrames = Math.Min(_synth.BlockSize, frames - written);
-                var left = new float[blockFrames];
-                var right = new float[blockFrames];
+                // Reused buffers: this runs several hundred times a second on the audio thread.
+                var left = _left.AsSpan(0, blockFrames);
+                var right = _right.AsSpan(0, blockFrames);
                 _synth.Render(left, right);
 
                 for (var i = 0; i < blockFrames; i++)
@@ -167,20 +231,17 @@ public sealed class MidiSoundEngine : ISampleProvider, IDisposable
         }
     }
 
-    private void InitializePrograms()
+    private static void InitializePrograms(Synthesizer synth)
     {
-        if (_synth is null)
-            return;
-
-        _synth.Reset();
+        synth.Reset();
         for (var channel = 0; channel < 16; channel++)
         {
-            if (channel == _synth.PercussionChannel)
+            if (channel == synth.PercussionChannel)
                 continue;
 
             // GM acoustic grand piano (program 0).
-            _synth.ProcessMidiMessage(channel, 0xC0, 0, 0);
-            _synth.ProcessMidiMessage(channel, 0xB0, 7, 110);
+            synth.ProcessMidiMessage(channel, 0xC0, 0, 0);
+            synth.ProcessMidiMessage(channel, 0xB0, 7, 110);
         }
     }
 

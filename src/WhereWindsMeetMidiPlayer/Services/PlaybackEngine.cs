@@ -175,6 +175,8 @@ public sealed class PlaybackEngine : IDisposable
     public PlaybackEngine(InputService inputService)
 
     {
+        KeepTimerResolutionWhenHidden();
+
 
         _inputService = inputService;
 
@@ -385,6 +387,10 @@ public sealed class PlaybackEngine : IDisposable
 
             CancelLoop();
 
+            // Where this run starts, fixed before the clock moves: reading the running clock from
+            // the task used to skip a note sitting exactly at the start (the first note of most songs).
+            var startPositionMs = _pausedAtMs;
+
             _clock.Restart();
 
             SetState(PlaybackState.Playing);
@@ -401,7 +407,7 @@ public sealed class PlaybackEngine : IDisposable
 
                 {
 
-                    await RunWithSettings(token, noteDelayMs, chordRollDelayMs, minKeyPressDurationMs, identicalKeyGapMs);
+                    await RunWithSettings(token, startPositionMs, noteDelayMs, chordRollDelayMs, minKeyPressDurationMs, identicalKeyGapMs);
 
                 }
 
@@ -411,6 +417,10 @@ public sealed class PlaybackEngine : IDisposable
 
                     // expected on stop
 
+                }
+                catch (Exception ex)
+                {
+                    HandlePlaybackFailure(token, ex);
                 }
 
             }, token);
@@ -451,7 +461,22 @@ public sealed class PlaybackEngine : IDisposable
 
         var token = _cts.Token;
 
-        _playbackTask = Task.Run(() => RunPlaybackAsync(token), token);
+        var startPositionMs = _pausedAtMs;
+        _playbackTask = Task.Run(async () =>
+        {
+            try
+            {
+                await RunWithSettings(token, startPositionMs, 0, 0, 0, 0);
+            }
+            catch (OperationCanceledException)
+            {
+                // expected on stop
+            }
+            catch (Exception ex)
+            {
+                HandlePlaybackFailure(token, ex);
+            }
+        }, token);
 
     }
 
@@ -481,9 +506,19 @@ public sealed class PlaybackEngine : IDisposable
 
 
 
-    private async Task RunPlaybackAsync(CancellationToken cancellationToken) =>
-
-        await RunWithSettings(cancellationToken, 0, 0, 0, 0);
+    /// <summary>
+    /// A loop that dies on anything but cancellation used to leave the engine "Playing" with no
+    /// sound and a stalled playlist. Log it and stop, unless a newer loop has already taken over.
+    /// </summary>
+    private void HandlePlaybackFailure(CancellationToken token, Exception ex)
+    {
+        AppPaths.WriteDiagnosticLog("playback-loop", ex);
+        lock (_gate)
+        {
+            if (_cts is { } current && current.Token == token && _state != PlaybackState.Stopped)
+                StopInternal();
+        }
+    }
 
 
 
@@ -496,6 +531,8 @@ public sealed class PlaybackEngine : IDisposable
     public async Task RunWithSettings(
 
         CancellationToken cancellationToken,
+
+        long startPositionMs,
 
         int noteDelayMs,
 
@@ -511,7 +548,7 @@ public sealed class PlaybackEngine : IDisposable
 
 
 
-        var startOffset = CurrentPositionMs;
+        var startOffset = startPositionMs;
 
         var lastKeyTime = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
@@ -706,7 +743,8 @@ public sealed class PlaybackEngine : IDisposable
         var completed = false;
         lock (_gate)
         {
-            if (_state == PlaybackState.Playing)
+            // A loop replaced by a seek or restart must not end the song the new loop is playing.
+            if (_state == PlaybackState.Playing && _cts is { } current && current.Token == cancellationToken)
             {
                 StopInternal();
                 completed = true;
@@ -757,6 +795,43 @@ public sealed class PlaybackEngine : IDisposable
     }
 
 
+
+    // Windows 11 stops honouring timeBeginPeriod for a process whose windows are all hidden or
+    // covered - exactly this app behind a full-screen game - and waits fall back to ~15.6 ms.
+    // Opting out of that throttling keeps the 1 ms timer the note timing relies on.
+    private static void KeepTimerResolutionWhenHidden()
+    {
+        try
+        {
+            var state = new ProcessPowerThrottlingState
+            {
+                Version = 1,
+                ControlMask = PowerThrottlingIgnoreTimerResolution,
+                StateMask = 0
+            };
+            _ = SetProcessInformation(
+                Process.GetCurrentProcess().Handle, ProcessPowerThrottling, ref state, (uint)Marshal.SizeOf<ProcessPowerThrottlingState>());
+        }
+        catch
+        {
+            // Older Windows: nothing to opt out of.
+        }
+    }
+
+    private const int ProcessPowerThrottling = 4;
+    private const uint PowerThrottlingIgnoreTimerResolution = 0x4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessPowerThrottlingState
+    {
+        public uint Version;
+        public uint ControlMask;
+        public uint StateMask;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessInformation(
+        IntPtr hProcess, int processInformationClass, ref ProcessPowerThrottlingState processInformation, uint processInformationSize);
 
     [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
     private static extern uint TimeBeginPeriod(uint uPeriod);
