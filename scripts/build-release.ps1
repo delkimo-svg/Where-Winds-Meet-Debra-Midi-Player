@@ -111,6 +111,8 @@ function Sync-PortableFromStaging([string]$stagingDir, [string]$portableDir) {
     # manifest overrides used for testing are left alone.
     & robocopy $stagingDir $portableDir /MIR /XF debra-update-manifest.json debra-update-manifest.url /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy to the portable folder failed with exit code $LASTEXITCODE (is DebraMidiPlayer.exe running?)" }
+    # robocopy reports success as 1-7; do not let that look like a failed build to callers.
+    $global:LASTEXITCODE = 0
 
     Assert-NoDiscordConfig $portableDir
 }
